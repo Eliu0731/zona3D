@@ -1,0 +1,528 @@
+"""Zona 3D: cualquier recuadro (lon0, lat0, lon1, lat1) como bloque 3D que se puede girar, con la imagen Sentinel-2
+en color natural sobre el modelo de elevación Copernicus GLO-30.
+
+    import zona3d
+    pasadas = zona3d.buscar_pasadas((-71.12, 18.93, -70.88, 19.11), dias=90)
+    r = zona3d.generar((-71.12, 18.93, -70.88, 19.11), titulo="Pico Duarte", pasada=pasadas[0])
+    r["html"]   # visor 3D (abre en cualquier navegador, sin internet)
+
+Fuentes, todas públicas y sin cuenta:
+- Sentinel-2 nivel 2A en COG (bucket sentinel-cogs de AWS Open Data, Element 84 / ESA).
+- Copernicus DEM GLO-30 (bucket copernicus-dem-30m de AWS Open Data, ESA / Airbus).
+- Nombres: GeoNames (DO, HT) y OpenStreetMap (Overpass).
+"""
+import base64, csv, io, json, math, os, re, zipfile
+from datetime import date, timedelta
+
+import numpy as np
+
+S2 = "https://sentinel-cogs.s3.us-west-2.amazonaws.com/"
+DEM = "https://copernicus-dem-30m.s3.amazonaws.com/"
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter"]
+AQUI = os.path.dirname(os.path.abspath(__file__))
+AUTOR = "@elisaurysuárez"
+NUBES = (3, 8, 9, 10)                      # SCL: sombra de nube, nube media, nube alta, cirros
+MESES = "ene feb mar abr may jun jul ago sep oct nov dic".split()
+SAT = {"S2A": "Sentinel-2A", "S2B": "Sentinel-2B", "S2C": "Sentinel-2C", "S2D": "Sentinel-2D"}
+MAX_LADO_KM = 80
+
+
+def _aviso(*a):
+    print(*a, flush=True)
+
+
+# ------------------------------------------------------------------ recuadro y malla
+def _env():
+    import rasterio
+    return rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_MAX_RETRY="3", GDAL_HTTP_RETRY_DELAY="1",
+                        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif")
+
+
+def epsg_utm(lon, lat):
+    return (32600 if lat >= 0 else 32700) + int((lon + 180) // 6) + 1
+
+
+def comprobar_recuadro(box):
+    lon0, lat0, lon1, lat1 = map(float, box)
+    if lon0 > lon1: lon0, lon1 = lon1, lon0
+    if lat0 > lat1: lat0, lat1 = lat1, lat0
+    if not (-180 <= lon0 < lon1 <= 180 and -84 <= lat0 < lat1 <= 84):
+        raise ValueError("Coordenadas fuera de rango: usa lon0, lat0, lon1, lat1 en grados (oeste y sur negativos)")
+    ancho = (lon1 - lon0) * 111.32 * math.cos(math.radians((lat0 + lat1) / 2)); alto = (lat1 - lat0) * 110.57
+    if max(ancho, alto) > MAX_LADO_KM:
+        raise ValueError(f"El recuadro mide {ancho:.0f} × {alto:.0f} km; el máximo es {MAX_LADO_KM} km de lado")
+    if min(ancho, alto) < 1:
+        raise ValueError("El recuadro es demasiado pequeño (menos de 1 km de lado)")
+    return lon0, lat0, lon1, lat1
+
+
+def malla(box, res):
+    """Malla UTM que cubre el recuadro: dict(epsg, transform, ancho, alto, x0, y1, res)."""
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+    lon0, lat0, lon1, lat1 = box
+    epsg = epsg_utm((lon0 + lon1) / 2, (lat0 + lat1) / 2)
+    t = Transformer.from_crs(4326, epsg, always_xy=True)
+    xs, ys = t.transform([lon0, lon1, lon0, lon1, (lon0 + lon1) / 2, (lon0 + lon1) / 2], [lat0, lat0, lat1, lat1, lat0, lat1])
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    x0 = math.floor(x0 / res) * res; y1 = math.ceil(y1 / res) * res
+    w = int(math.ceil((x1 - x0) / res)); h = int(math.ceil((y1 - y0) / res))
+    return dict(epsg=epsg, transform=from_origin(x0, y1, res, res), ancho=w, alto=h, x0=x0, y1=y1, res=res)
+
+
+def _leer_en_malla(url, g, dst, resampling, res_lectura=None):
+    """Lee el pedazo de `url` (COG remoto) que cae en la malla `g` y lo pinta en `dst` donde aún vale 0."""
+    import rasterio
+    from rasterio.warp import reproject, transform_bounds
+    from rasterio.windows import from_bounds
+    from rasterio.transform import Affine
+    x1 = g["x0"] + g["ancho"] * g["res"]; y0 = g["y1"] - g["alto"] * g["res"]
+    with _env(), rasterio.open(url) as src:
+        b = transform_bounds(f"EPSG:{g['epsg']}", src.crs, g["x0"], y0, x1, g["y1"], densify_pts=21)
+        sb = src.bounds
+        b = (max(b[0], sb.left), max(b[1], sb.bottom), min(b[2], sb.right), min(b[3], sb.top))
+        if b[0] >= b[2] or b[1] >= b[3]: return dst
+        win = from_bounds(*b, src.transform).round_offsets().round_lengths()
+        if win.width < 1 or win.height < 1: return dst
+        rl = res_lectura or g["res"]
+        fx = max(1.0, rl / abs(src.transform.a))
+        oh, ow = max(1, int(win.height / fx)), max(1, int(win.width / fx))
+        a = src.read(1, window=win, out_shape=(oh, ow), resampling=resampling)
+        wt = src.window_transform(win) * Affine.scale(win.width / ow, win.height / oh)
+        tmp = np.zeros_like(dst)
+        reproject(a, tmp, src_transform=wt, src_crs=src.crs, src_nodata=src.nodata if src.nodata is not None else 0,
+                  dst_transform=g["transform"], dst_crs=f"EPSG:{g['epsg']}", dst_nodata=0, resampling=resampling)
+    vacio = (dst == 0) & (tmp != 0)
+    dst[vacio] = tmp[vacio]
+    return dst
+
+
+# ------------------------------------------------------------------ Sentinel-2: buscar pasadas
+def _teselas_mgrs(box):
+    import mgrs
+    m = mgrs.MGRS(); lon0, lat0, lon1, lat1 = box; s = set()
+    n = 12
+    for i in range(n + 1):
+        for j in range(n + 1):
+            lo = lon0 + (lon1 - lon0) * i / n; la = lat0 + (lat1 - lat0) * j / n
+            s.add(m.toMGRS(la, lo, MGRSPrecision=0))
+    out = []
+    for t in sorted(s):
+        mm = re.match(r"(\d{1,2})([C-X])([A-Z]{2})", t)
+        if mm: out.append((int(mm.group(1)), mm.group(2), mm.group(3)))
+    return out
+
+
+def _listar(prefijo):
+    import httpx
+    r = httpx.get(S2, params={"list-type": "2", "prefix": prefijo, "delimiter": "/"}, timeout=60)
+    r.raise_for_status()
+    return re.findall(r"<Prefix>([^<]+)</Prefix>", r.text)[1:]
+
+
+def _meses(d0, d1):
+    y, m = d0.year, d0.month
+    while (y, m) <= (d1.year, d1.month):
+        yield y, m
+        m += 1
+        if m > 12: y, m = y + 1, 1
+
+
+def buscar_pasadas(box, dias=90, hasta=None, progreso=None):
+    """Pasadas de Sentinel-2 sobre el recuadro en los últimos `dias`, de la más reciente a la más vieja, cada una con
+    el % de nubes (y sombras) dentro del recuadro según la capa SCL. Devuelve una lista de dicts:
+    fecha (date), sat, nubes (%), datos (% del recuadro con imagen), escenas (rutas en el bucket)."""
+    box = comprobar_recuadro(box)
+    d1 = hasta or date.today(); d0 = d1 - timedelta(days=int(dias))
+    grupos = {}
+    for zona, banda, cuad in _teselas_mgrs(box):
+        for y, m in _meses(d0, d1):
+            try: prefs = _listar(f"sentinel-s2-l2a-cogs/{zona}/{banda}/{cuad}/{y}/{m}/")
+            except Exception as e: _aviso("  no pude listar", zona, banda, cuad, y, m, repr(e)[:60]); continue
+            for p in prefs:
+                mm = re.search(r"/(S2[A-D])_\w+?_(\d{8})_(\d+)_L2A/$", p)
+                if not mm: continue
+                f = date(int(mm.group(2)[:4]), int(mm.group(2)[4:6]), int(mm.group(2)[6:]))
+                if d0 <= f <= d1: grupos.setdefault((f, mm.group(1)), []).append(p)
+    g = malla(box, 120)
+    pasadas = []
+    claves = sorted(grupos, reverse=True)
+    for k, (f, sat) in enumerate(claves):
+        if progreso: progreso(k / max(1, len(claves)), f"revisando nubes del {fecha_txt(f)}")
+        scl = np.zeros((g["alto"], g["ancho"]), np.uint8)
+        from rasterio.enums import Resampling
+        dentro = _mascara_recuadro(box, g)
+        for p in _ordenar(grupos[(f, sat)]):
+            try: _leer_en_malla(S2 + p + "SCL.tif", g, scl, Resampling.nearest, res_lectura=120)
+            except Exception as e: _aviso("  SCL ilegible", p.split("/")[-2], repr(e)[:60])
+            if (scl[dentro] > 0).all(): break                        # ya cubre todo el recuadro
+        val = scl[dentro]; hay = val > 0
+        datos = 100 * hay.mean() if val.size else 0
+        nubes = 100 * np.isin(val[hay], NUBES).mean() if hay.any() else 100
+        if datos < 1: continue
+        pasadas.append(dict(fecha=f, sat=sat, nubes=round(float(nubes), 1), datos=round(float(datos), 1), escenas=grupos[(f, sat)]))
+    if progreso: progreso(1, f"{len(pasadas)} pasadas")
+    return pasadas
+
+
+def _ordenar(escenas):
+    """Escenas de una misma pasada: la versión de proceso más nueva primero (_1 antes que _0)."""
+    return sorted(escenas, key=lambda q: -int(re.search(r"_(\d+)_L2A/$", q).group(1)))
+
+
+def _mascara_recuadro(box, g):
+    """Píxeles de la malla UTM que caen dentro del recuadro en grados."""
+    from pyproj import Transformer
+    t = Transformer.from_crs(g["epsg"], 4326, always_xy=True)
+    xs = g["x0"] + (np.arange(g["ancho"]) + 0.5) * g["res"]; ys = g["y1"] - (np.arange(g["alto"]) + 0.5) * g["res"]
+    X, Y = np.meshgrid(xs, ys); lo, la = t.transform(X, Y)
+    return (lo >= box[0]) & (lo <= box[2]) & (la >= box[1]) & (la <= box[3])
+
+
+def mejor_pasada(pasadas, max_nubes=1.0):
+    """La más reciente con nubes <= max_nubes y casi todo el recuadro con imagen; si no hay, la menos nublada."""
+    buenas = [p for p in pasadas if p["nubes"] <= max_nubes and p["datos"] >= 98]
+    if buenas: return buenas[0]
+    return min(pasadas, key=lambda p: (p["nubes"] + (100 - p["datos"]), -p["fecha"].toordinal())) if pasadas else None
+
+
+def fecha_txt(f, larga=False):
+    return f"{f.day} de {['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'][f.month - 1]} de {f.year}" if larga \
+        else f"{f.day} {MESES[f.month - 1]} {f.year}"
+
+
+def texto_pasada(p):
+    return f"{fecha_txt(p['fecha'])} · {SAT.get(p['sat'], p['sat'])} · nubes {p['nubes']:.0f} %" + ("" if p["datos"] >= 98 else f" · cubre {p['datos']:.0f} %")
+
+
+# ------------------------------------------------------------------ Sentinel-2: color natural
+def leer_color(pasadas, g, progreso=None):
+    """RGB (alto, ancho, 3) en reflectancia cruda. Con una pasada: esa imagen. Con varias: mosaico; en cada píxel la
+    mediana de las fechas sin nube (SCL), y si en todas hay nube, la de la primera."""
+    from rasterio.enums import Resampling
+    if isinstance(pasadas, dict): pasadas = [pasadas]
+    pilas, mascaras = [], []
+    for k, p in enumerate(pasadas):
+        rgb = np.zeros((g["alto"], g["ancho"], 3), np.uint16)
+        orden = _ordenar(p["escenas"])
+        for i, banda in enumerate(("B04", "B03", "B02")):
+            if progreso: progreso((k + i / 3) / len(pasadas), f"imagen del {fecha_txt(p['fecha'])}: banda {banda}")
+            capa = np.zeros((g["alto"], g["ancho"]), np.uint16)
+            for e in orden:
+                try: _leer_en_malla(S2 + e + banda + ".tif", g, capa, Resampling.bilinear)
+                except Exception as ex: _aviso("  banda ilegible", e.split("/")[-2], banda, repr(ex)[:60])
+                if (capa > 0).all(): break
+            rgb[..., i] = capa
+        pilas.append(rgb)
+        if len(pasadas) > 1:
+            scl = np.zeros((g["alto"], g["ancho"]), np.uint8)
+            for e in orden:
+                try: _leer_en_malla(S2 + e + "SCL.tif", g, scl, Resampling.nearest)
+                except Exception: pass
+            mascaras.append((scl > 0) & ~np.isin(scl, NUBES) & (rgb.min(-1) > 0))
+    if len(pilas) == 1: return pilas[0].astype(np.float32)
+    P = np.stack(pilas).astype(np.float32); M = np.stack(mascaras)
+    P[~M] = np.nan
+    with np.errstate(all="ignore"):
+        med = np.nanmedian(P, axis=0)
+    hueco = np.isnan(med).any(-1)
+    med[hueco] = pilas[0][hueco]
+    return med
+
+
+def color_natural(rgb, gamma=0.85, saturacion=1.0, brillo=1.0):
+    """Estira la reflectancia con los mismos límites en las tres bandas (no tiñe), gamma y saturación. uint8."""
+    v = rgb[rgb.min(-1) > 0]
+    if v.size == 0: return np.zeros(rgb.shape, np.uint8)
+    lo = float(np.percentile(v, 0.3)); hi = float(np.percentile(v, 99.6))
+    img = np.clip((rgb - lo) / max(1.0, hi - lo) * brillo, 0, 1) ** gamma
+    gris = img.mean(-1, keepdims=True); img = np.clip(gris + (img - gris) * saturacion, 0, 1)
+    img[rgb.min(-1) == 0] = 0.12
+    return (img * 255).astype(np.uint8)
+
+
+# ------------------------------------------------------------------ relieve
+def leer_dem(box, g, progreso=None):
+    """Copernicus GLO-30 en la malla `g` (bilineal). El mar y las celdas sin datos quedan a 0 m."""
+    import rasterio
+    from rasterio.merge import merge
+    from rasterio.warp import reproject, Resampling
+    lon0, lat0, lon1, lat1 = box
+    urls = []
+    for la in range(math.floor(lat0 - 0.05), math.floor(lat1 + 0.05) + 1):
+        for lo in range(math.floor(lon0 - 0.05), math.floor(lon1 + 0.05) + 1):
+            ns = f"{'N' if la >= 0 else 'S'}{abs(la):02d}"; ew = f"{'E' if lo >= 0 else 'W'}{abs(lo):03d}"
+            n = f"Copernicus_DSM_COG_10_{ns}_00_{ew}_00_DEM"; urls.append(f"{DEM}{n}/{n}.tif")
+    if progreso: progreso(0, f"relieve: {len(urls)} celda(s) de 1°")
+    srcs = []
+    with _env():
+        for u in urls:
+            try: srcs.append(rasterio.open(u))
+            except Exception: pass                                   # celda de mar: no existe
+        dem = np.zeros((g["alto"], g["ancho"]), np.float32)
+        if not srcs: return dem
+        mos, mtr = merge(srcs, bounds=(lon0 - 0.03, lat0 - 0.03, lon1 + 0.03, lat1 + 0.03), nodata=-32767)
+        for s in srcs: s.close()
+    a = mos[0].astype(np.float32); a[a < -1000] = np.nan
+    reproject(a, dem, src_transform=mtr, src_crs="EPSG:4326", src_nodata=np.nan, dst_transform=g["transform"],
+              dst_crs=f"EPSG:{g['epsg']}", dst_nodata=np.nan, resampling=Resampling.bilinear)
+    dem = np.nan_to_num(dem, nan=0.0)
+    return np.maximum(dem, 0)
+
+
+# ------------------------------------------------------------------ nombres
+_FC_PICO = {"MT", "PK", "HLL", "HLLS", "KNLL", "PKS", "MTS_"}
+_FC_SIERRA = {"MTS", "RDGE", "UPLD", "PLAT", "MESA", "ESCT", "VAL", "VALS"}
+_FC_RIO = {"STM", "STMI", "STMM", "STMX", "STMH"}
+
+
+def _geonames(trabajo, paises=("DO", "HT")):
+    import httpx
+    filas = []
+    for pais in paises:
+        f = os.path.join(trabajo, f"{pais}.txt")
+        if not os.path.exists(f):
+            try:
+                z = zipfile.ZipFile(io.BytesIO(httpx.get(f"https://download.geonames.org/export/dump/{pais}.zip", timeout=120, follow_redirects=True).content))
+                open(f, "wb").write(z.read(f"{pais}.txt"))
+            except Exception as e:
+                _aviso(f"  sin GeoNames {pais}:", repr(e)[:70]); continue
+        filas += [r for r in csv.reader(open(f, encoding="utf-8"), delimiter="\t", quoting=csv.QUOTE_NONE) if len(r) > 14]
+    return filas
+
+
+def _osm(box, cache):
+    if os.path.exists(cache): return json.load(open(cache, encoding="utf-8"))
+    import httpx
+    bb = f"{box[1]:.5f},{box[0]:.5f},{box[3]:.5f},{box[2]:.5f}"
+    q = ('[out:json][timeout:120];(node["place"~"^(city|town|village|hamlet)$"]["name"](%s);'
+         'node["natural"~"^(peak|volcano|hill)$"]["name"](%s);'
+         'way["natural"~"^(ridge|mountain_range|valley)$"]["name"](%s);relation["natural"="mountain_range"]["name"](%s);'
+         'way["waterway"~"^(river|stream)$"]["name"](%s););out geom tags;' % ((bb,) * 5))
+    for url in OVERPASS:
+        try:
+            r = httpx.post(url, data={"data": q}, timeout=180, headers={"User-Agent": "zona3d/1.0"}); r.raise_for_status(); d = r.json()
+            if "elements" in d:
+                json.dump(d, open(cache, "w", encoding="utf-8")); return d
+        except Exception as e: _aviso(f"  (Overpass {url.split('/')[2]}: {type(e).__name__})")
+    _aviso("  sin OpenStreetMap: solo nombres de GeoNames, sin trazos de ríos"); return {"elements": []}
+
+
+def _norm(t):
+    import unicodedata
+    return " ".join("".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn").split())
+
+
+def _correcciones(items, box):
+    """Aplica correcciones_nombres.json (nombres revisados por la autora): cambia el nombre y lo pone en su cima."""
+    f = os.path.join(AQUI, "correcciones_nombres.json")
+    if not os.path.exists(f): return items
+    fam = {"cumbre": "pico", "pueblo": "pueblo"}
+    for c in json.load(open(f, encoding="utf-8")):
+        lo, la = float(c["lon"]), float(c["lat"]); clase = fam.get(c.get("clase", "cumbre"), "pico")
+        if not (box[0] <= lo <= box[2] and box[1] <= la <= box[3]): continue
+        viejos = {_norm(n) for n in c.get("de", [])} | {_norm(c["a"])}
+        hit = [it for it in items if it["clase"] == clase and _norm(it["nombre"]) in viejos
+               and math.hypot((it["lon"] - lo) * 105, (it["lat"] - la) * 110.6) < 3]
+        items = [it for it in items if it not in hit]
+        items.append(dict(nombre=c["a"], lon=lo, lat=la, clase=clase, pop=max([h.get("pop", 0) for h in hit] or [0]), cota=c.get("cota")))
+    return items
+
+
+def reunir_nombres(box, trabajo, capas=("pueblos", "picos", "montanas", "rios")):
+    """Lista de dicts: nombre, lon, lat, clase (pueblo, pico, montana, rio), pop y, en los ríos, trazos [[(lon, lat), …], …]."""
+    os.makedirs(trabajo, exist_ok=True)
+    lon0, lat0, lon1, lat1 = box
+    dentro = lambda lo, la: lon0 <= lo <= lon1 and lat0 <= la <= lat1
+    items = []
+    for r in _geonames(trabajo):
+        try: lo, la = float(r[5]), float(r[4])
+        except ValueError: continue
+        if not dentro(lo, la): continue
+        nom, fc, fcode = r[1].strip(), r[6], r[7]
+        if not nom or "(" in nom: continue
+        pop = int(r[14] or 0); cl = None
+        if fc == "P": cl = "pueblo"
+        elif fc == "T": cl = "pico" if fcode in _FC_PICO else "montana" if fcode in _FC_SIERRA else None
+        elif fc == "H" and fcode in _FC_RIO: cl = "rio"
+        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop + (100000 if fcode.startswith("PPLA") or fcode == "PPLC" else 0)))
+    d = _osm(box, os.path.join(trabajo, f"osm_{lon0:.3f}_{lat0:.3f}_{lon1:.3f}_{lat1:.3f}.json"))
+    for e in d.get("elements", []):
+        t = e.get("tags", {}); nom = (t.get("name") or "").strip()
+        if not nom: continue
+        pl, na, ww = t.get("place"), t.get("natural"), t.get("waterway")
+        trazos = None
+        if e["type"] == "node":
+            lo, la = e["lon"], e["lat"]
+        else:
+            if e["type"] == "relation":
+                partes = [[(q["lon"], q["lat"]) for q in m.get("geometry") or []] for m in e.get("members", []) if m.get("type") == "way"]
+            else:
+                partes = [[(q["lon"], q["lat"]) for q in e.get("geometry") or []]]
+            partes = [p for p in partes if p]
+            den = [q for p in partes for q in p if dentro(*q)]
+            if not den: continue
+            lo, la = den[len(den) // 2]; trazos = partes
+        if not dentro(lo, la): continue
+        cl = ("pueblo" if pl else "pico" if na in ("peak", "volcano", "hill") else "montana" if na in ("ridge", "mountain_range", "valley")
+              else "rio" if ww else None)
+        pop = {"city": 50000, "town": 10000, "village": 1000, "hamlet": 100}.get(pl, 0)
+        try: pop = max(pop, int(t.get("population", 0)))
+        except ValueError: pass
+        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop, trazos=trazos, rio_mayor=(ww == "river")))
+    items = _correcciones(items, box)
+    fin = []                                                         # duplicados: mismo nombre y clase a < 2,5 km (ríos: se juntan sus trazos)
+    for it in items:
+        k = _norm(it["nombre"])
+        dup = next((o for o in fin if o["clase"] == it["clase"] and _norm(o["nombre"]) == k and
+                    (it["clase"] == "rio" or math.hypot((o["lon"] - it["lon"]) * 105, (o["lat"] - it["lat"]) * 110.6) < 2.5)), None)
+        if dup:
+            dup["pop"] = max(dup.get("pop", 0), it.get("pop", 0))
+            if it.get("trazos"):
+                dup["trazos"] = (dup.get("trazos") or []) + it["trazos"]
+                if not dup.get("_osm"): dup["lon"], dup["lat"], dup["_osm"] = it["lon"], it["lat"], True
+            dup["rio_mayor"] = dup.get("rio_mayor") or it.get("rio_mayor")
+            continue
+        if it.get("trazos"): it["_osm"] = True
+        fin.append(it)
+    quiero = {"pueblos": "pueblo", "picos": "pico", "montanas": "montana", "montañas": "montana", "rios": "rio", "ríos": "rio"}
+    clases = {quiero[c] for c in capas if c in quiero}
+    return [it for it in fin if it["clase"] in clases]
+
+
+# ------------------------------------------------------------------ escena
+def _b64(a):
+    return base64.b64encode(a).decode("ascii")
+
+
+def _jpeg_b64(img, calidad=90):
+    from PIL import Image
+    b = io.BytesIO(); Image.fromarray(img).save(b, "JPEG", quality=calidad, optimize=True)
+    return base64.b64encode(b.getvalue()).decode("ascii")
+
+
+def _fuente_b64(nombre):
+    for d in (os.path.join(AQUI, "fuentes"), AQUI):
+        f = os.path.join(d, nombre)
+        if os.path.exists(f): return base64.b64encode(open(f, "rb").read()).decode("ascii")
+    return ""
+
+
+def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
+                 max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=640, dem_cotas=None):
+    """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
+    from pyproj import Transformer
+    h, w = dem.shape
+    paso = max(1, int(math.ceil(max(h, w) / paso_max)))
+    from scipy.ndimage import zoom
+    if paso > 1:
+        dem_v = zoom(dem, (math.ceil(h / paso) / h, math.ceil(w / paso) / w), order=1)
+    else:
+        dem_v = dem
+    hv, wv = dem_v.shape
+    zmin, zmax = float(dem_v.min()), float(dem_v.max())
+    q = np.round((dem_v - zmin) / max(1e-6, zmax - zmin) * 65535).astype("<u2")
+    ancho_km = w * g["res"] / 1000; alto_km = h * g["res"] / 1000
+    t = Transformer.from_crs(4326, g["epsg"], always_xy=True)
+    # cotas de picos desde el DEM: el máximo en ~250 m alrededor del punto
+    rad = max(1, int(round(250 / g["res"])))
+    dc = dem if dem_cotas is None else dem_cotas
+    def local(lo, la):
+        x, y = t.transform(lo, la)
+        return (x - g["x0"]) / 1000, (g["y1"] - y) / 1000           # km desde el borde oeste y desde el borde norte
+    etiquetas, rios = [], []
+    por_clase = {}
+    for it in nombres:
+        por_clase.setdefault(it["clase"], []).append(it)
+    for cl, lst in por_clase.items():
+        if cl == "pico":
+            for it in lst:
+                x, y = local(it["lon"], it["lat"]); c = int(np.clip(x * 1000 / g["res"], 0, w - 1)); r = int(np.clip(y * 1000 / g["res"], 0, h - 1))
+                if it.get("cota"): it["_z"] = float(it["cota"]); it["_xy"] = (x, y); continue
+                win = dc[max(0, r - rad):r + rad + 1, max(0, c - rad):c + rad + 1]
+                rr, cc = np.unravel_index(win.argmax(), win.shape)
+                r2, c2 = max(0, r - rad) + rr, max(0, c - rad) + cc
+                it["_z"] = float(dc[r2, c2]); it["_xy"] = ((c2 + 0.5) * g["res"] / 1000, (r2 + 0.5) * g["res"] / 1000)
+            lst.sort(key=lambda i: -i["_z"])
+        elif cl == "pueblo": lst.sort(key=lambda i: -i.get("pop", 0))
+        elif cl == "rio": lst.sort(key=lambda i: (not i.get("rio_mayor"), -sum(len(p) for p in i.get("trazos") or [])))
+        for it in lst[:max_nombres.get(cl, 10)]:
+            x, y = it.get("_xy") or local(it["lon"], it["lat"])
+            if not (0 <= x <= ancho_km and 0 <= y <= alto_km): continue
+            e = dict(n=it["nombre"], c=cl, x=round(x, 4), y=round(y, 4))
+            if cl == "pico": e["z"] = round(it["_z"])
+            etiquetas.append(e)
+            if cl == "rio" and it.get("trazos"):
+                for p in it["trazos"]:
+                    xy = [local(lo, la) for lo, la in p]
+                    xy = [(round(a, 3), round(b, 3)) for a, b in xy if -0.1 <= a <= ancho_km + 0.1 and -0.1 <= b <= alto_km + 0.1]
+                    if len(xy) > 1: rios.append(xy)
+    return dict(ancho=wv, alto=hv, ancho_km=round(ancho_km, 4), alto_km=round(alto_km, 4), zmin=zmin, zmax=zmax,
+                alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
+                etiquetas=etiquetas, rios=rios, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
+                extension=f"{ancho_km:.0f} × {alto_km:.0f} km", autor=AUTOR,
+                pie=("Imagen: Copernicus Sentinel-2 nivel 2A (ESA). Elevación: Copernicus DEM GLO-30 (ESA / Airbus). "
+                     "Alturas de los picos tomadas del modelo de elevación, que incluye la vegetación. Nombres: GeoNames y OpenStreetMap."),
+                recuadro=[round(v, 5) for v in box])
+
+
+def visor_html(escena):
+    """HTML autónomo (three.js incluido, sin internet) con el bloque 3D que se gira con el ratón."""
+    plantilla = open(os.path.join(AQUI, "visor_plantilla.html"), encoding="utf-8").read()
+    three = open(os.path.join(AQUI, "visor3d_three.js"), encoding="utf-8").read()
+    fuentes = ""
+    for fam, peso, archivo in (("Fira Sans", 300, "FiraSans-Light.ttf"), ("Fira Sans", 400, "FiraSans-Regular.ttf"), ("Fira Sans", 500, "FiraSans-Medium.ttf")):
+        b = _fuente_b64(archivo)
+        if b: fuentes += f"@font-face{{font-family:'{fam}';font-weight:{peso};src:url(data:font/ttf;base64,{b}) format('truetype');}}\n"
+    datos = json.dumps(escena, ensure_ascii=False).replace("</", "<\\/")
+    return (plantilla.replace("/*__FUENTES__*/", fuentes).replace("/*__THREE__*/", three.replace("</script", "<\\/script"))
+            .replace("/*__ESCENA__*/null", datos).replace("__TITULO__", escena.get("titulo") or "Zona 3D"))
+
+
+# ------------------------------------------------------------------ todo junto
+def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0, dias=90, exageracion=1.5,
+            capas=("pueblos", "picos", "montanas", "rios"), max_nombres=None, gamma=0.85, saturacion=1.0,
+            carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None):
+    """Genera el visor 3D del recuadro. `pasada`: una de buscar_pasadas (si no, la más reciente despejada).
+    `mosaico`=N combina las N pasadas menos nubladas (mediana sin nubes). Devuelve dict(html, pasadas_usadas, escena)."""
+    box = comprobar_recuadro(box)
+    if isinstance(max_nombres, int): max_nombres = {c: max_nombres for c in ("pueblo", "pico", "montana", "rio")}
+    os.makedirs(carpeta, exist_ok=True); os.makedirs(trabajo, exist_ok=True)
+    pr = progreso or (lambda f, t: _aviso(f"[{f * 100:3.0f} %] {t}"))
+    tramo = lambda a, b: (lambda f, t: pr(a + (b - a) * f, t))
+    if pasada is None:
+        pasadas = pasadas or buscar_pasadas(box, dias=dias, progreso=tramo(0, 0.25))
+        if not pasadas: raise RuntimeError("No hay pasadas de Sentinel-2 en esas fechas para este recuadro")
+        pasada = mejor_pasada(pasadas)
+    usadas = [pasada]
+    if mosaico and mosaico > 1 and pasadas:
+        usadas = sorted([p for p in pasadas if p["datos"] >= 50], key=lambda p: (p["nubes"], -p["fecha"].toordinal()))[:int(mosaico)]
+    lado_km = max((box[2] - box[0]) * 111.32 * math.cos(math.radians(box[1])), (box[3] - box[1]) * 110.57)
+    res_img = 10 if lado_km <= 40 else 20 if lado_km <= 80 else 40               # textura de hasta ~4000 px
+    g10 = malla(box, res_img)
+    g30 = malla(box, 30)
+    rgb = leer_color(usadas, g10, progreso=tramo(0.25, 0.7))
+    img = color_natural(rgb, gamma=gamma, saturacion=saturacion)
+    pr(0.72, "relieve Copernicus GLO-30")
+    dem = leer_dem(box, g30)
+    if dem.max() <= 0: _aviso("  aviso: el recuadro no tiene relieve (¿todo mar?)")
+    from scipy.ndimage import gaussian_filter
+    dem_crudo = dem; dem = gaussian_filter(dem, 0.6)                  # la forma va suavizada; las cotas, del DEM tal cual
+    pr(0.8, "nombres (GeoNames y OpenStreetMap)")
+    nombres = reunir_nombres(box, trabajo, capas) if capas else []
+    if len(usadas) == 1:
+        p = usadas[0]; fecha = f"{fecha_txt(p['fecha']).upper()}  ·  {SAT.get(p['sat'], p['sat']).upper()}"
+        sub = "Color natural de Sentinel-2 sobre el modelo de elevación Copernicus (30 m)"
+    else:
+        fs = sorted(p["fecha"] for p in usadas)
+        fecha = f"MOSAICO DE {len(usadas)} PASADAS  ·  {fecha_txt(fs[0]).upper()} A {fecha_txt(fs[-1]).upper()}"
+        sub = "Mosaico sin nubes de Sentinel-2 sobre el modelo de elevación Copernicus (30 m)"
+    pr(0.9, "armando el visor 3D")
+    esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
+                       exageracion=exageracion, dem_cotas=dem_crudo, **({"max_nombres": max_nombres} if max_nombres else {}))
+    slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
+    f = os.path.join(carpeta, f"{slug}_3d.html")
+    open(f, "w", encoding="utf-8").write(visor_html(esc))
+    pr(1, "listo")
+    return dict(html=f, pasadas_usadas=usadas, escena=esc)

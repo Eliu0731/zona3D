@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITULO__ · Zona 3D</title>
+<style>
+/*__FUENTES__*/
+html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'Fira Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#f0f2f5}
+#lienzo{position:absolute;inset:0}
+#lienzo canvas{display:block;width:100%;height:100%}
+.capa{position:absolute;pointer-events:none}
+#cab{left:3.2vmin;top:3vmin}
+#ante{font-weight:500;font-size:max(11px,1.55vmin);letter-spacing:.08em;color:#7ac4c4;text-transform:uppercase}
+#tit{font-weight:500;font-size:max(26px,6.2vmin);line-height:1.05;margin-top:.4vmin}
+#sub{font-weight:300;font-size:max(12px,2vmin);color:#96a0af;margin-top:.6vmin}
+#dcha{right:3.2vmin;top:3vmin;text-align:right}
+#vista{font-weight:500;font-size:max(11px,1.55vmin);letter-spacing:.06em;text-transform:uppercase}
+#ext{font-weight:400;font-size:max(11px,1.4vmin);color:#96a0af;margin-top:.5vmin}
+#pie{left:3.2vmin;bottom:2.6vmin;max-width:70%}
+#fecha{font-weight:500;font-size:max(12px,1.8vmin);letter-spacing:.04em}
+#fuentes{font-weight:300;font-size:max(9px,1.2vmin);color:#6e7887;margin-top:.6vmin;line-height:1.35}
+#autor{right:3.2vmin;bottom:2.8vmin;font-size:max(12px,1.6vmin);color:#96a0af}
+#nombres{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.et{position:absolute;white-space:nowrap;transform:translate(-50%,-100%);display:flex;flex-direction:column;align-items:center}
+.et .tx{padding:.25em .6em;border-radius:5px}
+.et .ln{width:1.5px;background:#f0f2f5}
+.et .pt{width:7px;height:7px;border-radius:50%;background:#f0f2f5;border:2px solid #0d1522;margin-bottom:-5px}
+.pico .tx{background:rgba(13,21,34,.82);border:1.5px solid #f0f2f5;font-weight:500;font-size:max(11px,1.6vmin)}
+.pico .ln{height:max(18px,3.2vmin)}
+.pueblo{transform:translate(-4px,-50%);flex-direction:row}
+.pueblo .pt{width:6px;height:6px;margin:0 4px 0 0;border-width:1.5px}
+.pueblo .tx{padding:0;font-size:max(10px,1.4vmin);font-weight:500;text-shadow:0 0 3px #0d1522,0 0 6px #0d1522,0 0 2px #0d1522}
+.montana .tx{padding:0;font-size:max(10px,1.35vmin);font-style:italic;letter-spacing:.14em;text-transform:uppercase;color:#f3ead7;text-shadow:0 0 3px #1a1408,0 0 7px #1a1408}
+.montana{transform:translate(-50%,-50%)}
+.rio .tx{padding:0;font-size:max(10px,1.35vmin);font-style:italic;color:#bfe3ff;text-shadow:0 0 3px #08223a,0 0 6px #08223a}
+.rio{transform:translate(-50%,-50%)}
+#mando{position:absolute;right:3.2vmin;top:calc(3vmin + max(44px,6vmin));background:rgba(13,21,34,.86);border:1px solid #2c3647;border-radius:10px;
+  padding:10px 12px;font-size:13px;color:#d6dbe3;width:190px;user-select:none}
+#mando.cerrado .cuerpo{display:none}
+#mando .fila{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
+#mando label{cursor:pointer}
+#mando input[type=range]{width:100%}
+#mando button{width:100%;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #3a4558;background:#1b2536;color:#f0f2f5;font:inherit;cursor:pointer}
+#mando button:hover{background:#26324a}
+#mando .t{font-weight:500;cursor:pointer;display:flex;justify-content:space-between}
+#ayuda{position:absolute;left:50%;bottom:1.2vmin;transform:translateX(-50%);font-size:12px;color:#5d6778;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="lienzo"></div>
+<div id="nombres"></div>
+<div id="cab" class="capa"><div id="ante"></div><div id="tit"></div><div id="sub"></div></div>
+<div id="dcha" class="capa"><div id="vista"></div><div id="ext"></div></div>
+<div id="pie" class="capa"><div id="fecha"></div><div id="fuentes"></div></div>
+<div id="autor" class="capa"></div>
+<div id="mando">
+  <div class="t" id="mt"><span>Ajustes</span><span id="mf">▾</span></div>
+  <div class="cuerpo">
+    <div class="fila"><span>Relieve</span><span id="exv"></span></div>
+    <input id="ex" type="range" min="1" max="4" step="0.1">
+    <div class="fila"><label><input type="checkbox" id="c_pueblo" checked> Pueblos</label><label><input type="checkbox" id="c_pico" checked> Picos</label></div>
+    <div class="fila"><label><input type="checkbox" id="c_montana" checked> Montañas</label><label><input type="checkbox" id="c_rio" checked> Ríos</label></div>
+    <div class="fila"><label><input type="checkbox" id="c_gira"> Girar solo</label></div>
+    <button id="b_ini">Vista inicial</button>
+    <button id="b_jpg">Guardar JPG de esta vista</button>
+  </div>
+</div>
+<div id="ayuda">Arrastra para girar · rueda para acercar · clic derecho para mover</div>
+<script>/*__THREE__*/</script>
+<script>
+(function(){
+const E = /*__ESCENA__*/null;
+const THREE = window.THREE, OrbitControls = window.OrbitControls;
+const $ = id => document.getElementById(id);
+const FONDO = '#0d1522', PARED = '#3a4150', BASE = '#2b313c';
+const AZ0 = 160, EL0 = 30, FOV = 24;
+
+// ---------- datos
+const W = E.ancho, H = E.alto, WK = E.ancho_km, HK = E.alto_km;
+const bin = atob(E.alturas), u16 = new Uint16Array(W * H);
+for (let i = 0; i < W * H; i++) u16[i] = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+const Zm = new Float32Array(W * H);                       // metros
+for (let i = 0; i < W * H; i++) Zm[i] = E.zmin + u16[i] / 65535 * (E.zmax - E.zmin);
+let EX = E.exageracion || 1.5;
+const relieveKm = Math.max(0.05, (E.zmax - E.zmin) / 1000);
+const yDe = m => (m - E.zmin) / 1000 * EX;                // metros -> altura en la escena (km)
+const baseY = () => -(0.22 * relieveKm * EX + 0.08 * Math.max(WK, HK) / 10);
+// altura (m) en un punto (x: km desde el oeste, y: km desde el norte), bilineal
+function hM(x, y) {
+  const fx = Math.min(W - 1.001, Math.max(0, x / WK * (W - 1))), fy = Math.min(H - 1.001, Math.max(0, y / HK * (H - 1)));
+  const j = Math.floor(fx), i = Math.floor(fy), a = fx - j, b = fy - i, k = i * W + j;
+  return (Zm[k] * (1 - a) + Zm[k + 1] * a) * (1 - b) + (Zm[k + W] * (1 - a) + Zm[k + W + 1] * a) * b;
+}
+const X = x => x - WK / 2, Zc = y => y - HK / 2;
+
+// ---------- textos
+$('ante').textContent = E.antetitulo || ''; $('tit').textContent = E.titulo || ''; $('sub').textContent = E.subtitulo || '';
+$('fecha').textContent = E.fecha || ''; $('fuentes').textContent = E.pie || ''; $('autor').textContent = E.autor || '';
+const rumbo = az => ['NORTE','NORTE-NORESTE','NORESTE','ESTE-NORESTE','ESTE','ESTE-SURESTE','SURESTE','SUR-SURESTE','SUR',
+  'SUR-SUROESTE','SUROESTE','OESTE-SUROESTE','OESTE','OESTE-NOROESTE','NOROESTE','NORTE-NOROESTE'][Math.round(((az % 360) + 360) % 360 / 22.5) % 16];
+const fmtEx = () => (Math.abs(EX - 1) < 0.05 ? 'sin exagerar el relieve' : 'relieve exagerado ' + EX.toFixed(1).replace('.', ',') + '×');
+
+// ---------- render
+const cont = $('lienzo');
+const renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(FONDO, 1);
+cont.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 2000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = Math.PI * 0.495; controls.autoRotateSpeed = 0.6;
+scene.add(new THREE.AmbientLight(0xffffff, 0.56));
+const sol = new THREE.DirectionalLight(0xffffff, 0.7);
+sol.position.set(Math.sin(150 * Math.PI / 180) * 50, 50, Math.cos(150 * Math.PI / 180) * 50);   // sol de la mañana desde el sur-sureste
+scene.add(sol);
+
+// textura: imagen + ríos dibujados encima (se redibuja al encender o apagar los ríos)
+const img = new Image();
+const tcan = document.createElement('canvas'), tctx = tcan.getContext('2d');
+let tex = null;                                       // se crea al cargar la imagen (con su tamaño definitivo)
+function pintarTextura() {
+  if (!img.width) return;
+  tcan.width = img.width; tcan.height = img.height; tctx.drawImage(img, 0, 0);
+  if (vis.rio && E.rios.length) {
+    const sx = img.width / WK, sy = img.height / HK;
+    tctx.lineJoin = 'round'; tctx.lineCap = 'round';
+    for (const [col, an] of [['rgba(10,40,70,0.55)', 3.6], ['#8fd0ff', 1.8]]) {
+      tctx.strokeStyle = col; tctx.lineWidth = an * Math.max(1, img.width / 2400);
+      for (const r of E.rios) { tctx.beginPath(); r.forEach((p, k) => k ? tctx.lineTo(p[0] * sx, p[1] * sy) : tctx.moveTo(p[0] * sx, p[1] * sy)); tctx.stroke(); }
+    }
+  }
+  if (!tex) {
+    tex = new THREE.CanvasTexture(tcan); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    sup.material.map = tex; sup.material.needsUpdate = true;
+  } else tex.needsUpdate = true;
+}
+
+// superficie
+const geo = new THREE.BufferGeometry();
+const pos = new Float32Array(W * H * 3), uv = new Float32Array(W * H * 2);
+for (let i = 0; i < H; i++) for (let j = 0; j < W; j++) {
+  const k = i * W + j;
+  pos[3 * k] = X(j / (W - 1) * WK); pos[3 * k + 2] = Zc(i / (H - 1) * HK);
+  uv[2 * k] = j / (W - 1); uv[2 * k + 1] = 1 - i / (H - 1);
+}
+const idx = new Uint32Array((W - 1) * (H - 1) * 6); let n = 0;
+for (let i = 0; i < H - 1; i++) for (let j = 0; j < W - 1; j++) {
+  const a = i * W + j, b = a + 1, c = a + W, d = c + 1;
+  idx[n++] = a; idx[n++] = c; idx[n++] = b; idx[n++] = b; idx[n++] = c; idx[n++] = d;
+}
+geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+geo.setIndex(new THREE.BufferAttribute(idx, 1));
+const sup = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({color: 0xffffff}));
+scene.add(sup);
+
+// paredes y base
+const matPared = new THREE.MeshLambertMaterial({color: PARED, side: THREE.DoubleSide});
+const bordes = [];
+function borde(puntos) {                       // puntos: índices de la malla a lo largo de un borde
+  const g = new THREE.BufferGeometry(), m = puntos.length, p = new Float32Array(m * 2 * 3), ix = [];
+  for (let k = 0; k < m - 1; k++) { const a = 2 * k, b = a + 1, c = a + 2, d = a + 3; ix.push(a, b, c, c, b, d); }
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setIndex(ix);
+  const mesh = new THREE.Mesh(g, matPared); scene.add(mesh); bordes.push({g, puntos});
+}
+borde([...Array(W).keys()]);                                     // norte
+borde([...Array(W).keys()].map(j => (H - 1) * W + j));           // sur
+borde([...Array(H).keys()].map(i => i * W));                     // oeste
+borde([...Array(H).keys()].map(i => i * W + W - 1));             // este
+const base = new THREE.Mesh(new THREE.PlaneGeometry(WK, HK), new THREE.MeshLambertMaterial({color: BASE, side: THREE.DoubleSide}));
+base.rotation.x = -Math.PI / 2; scene.add(base);
+
+function aplicarRelieve() {
+  for (let k = 0; k < W * H; k++) pos[3 * k + 1] = yDe(Zm[k]);
+  geo.attributes.position.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingSphere();
+  const yb = baseY();
+  for (const {g, puntos} of bordes) {
+    const p = g.attributes.position.array;
+    puntos.forEach((k, q) => {
+      for (const [s, y] of [[0, pos[3 * k + 1]], [1, yb]]) { const o = (2 * q + s) * 3; p[o] = pos[3 * k]; p[o + 1] = y; p[o + 2] = pos[3 * k + 2]; }
+    });
+    g.attributes.position.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere();
+  }
+  base.position.y = yb;
+  $('exv').textContent = EX.toFixed(1).replace('.', ',') + '×'; $('ex').value = EX;
+  $('ext').textContent = (E.extension || '') + '  ·  ' + fmtEx();
+}
+
+// ---------- cámara
+const centro = new THREE.Vector3(0, yDe((E.zmin + E.zmax) / 2) * 0.55, 0);
+function vistaInicial() {
+  const t = Math.PI / 180, tv = Math.tan(FOV / 2 * t), th = tv * camera.aspect, diag = Math.hypot(WK, HK);
+  const d = Math.max(diag / (2 * th), diag * 0.75 / (2 * tv)) * 1.15;
+  centro.y = yDe((E.zmin + E.zmax) / 2) * 0.45;
+  camera.position.set(Math.sin(AZ0 * t) * Math.cos(EL0 * t) * d, centro.y + Math.sin(EL0 * t) * d, -Math.cos(AZ0 * t) * Math.cos(EL0 * t) * d);
+  controls.target.copy(centro); controls.update();
+}
+function azimut() {                            // desde dónde se mira (grados desde el norte)
+  const v = camera.position.clone().sub(controls.target);
+  return (Math.atan2(v.x, -v.z) * 180 / Math.PI + 360) % 360;
+}
+
+// ---------- nombres
+const vis = {pueblo: true, pico: true, montana: true, rio: true};
+const capaN = $('nombres');
+const ets = E.etiquetas.map(e => {
+  const d = document.createElement('div'); d.className = 'et ' + e.c;
+  const tx = document.createElement('div'); tx.className = 'tx';
+  tx.textContent = e.c === 'pico' ? `${e.n}  ${e.z} m` : e.n;
+  if (e.c === 'pico') { const ln = document.createElement('div'); ln.className = 'ln'; const pt = document.createElement('div'); pt.className = 'pt'; d.append(tx, ln, pt); }
+  else if (e.c === 'pueblo') { const pt = document.createElement('div'); pt.className = 'pt'; d.append(pt, tx); }
+  else d.append(tx);
+  capaN.appendChild(d);
+  return {e, d, oculto: false};
+});
+const v3 = new THREE.Vector3();
+function visible(x, y, zm) {                   // ¿lo tapa el relieve? se recorre el rayo desde la cámara
+  const p = new THREE.Vector3(X(x), yDe(zm) + 0.02, Zc(y)), c = camera.position;
+  const N = 48;
+  for (let s = 1; s < N * 0.95; s++) {
+    const f = s / N, qx = c.x + (p.x - c.x) * f, qy = c.y + (p.y - c.y) * f, qz = c.z + (p.z - c.z) * f;
+    const lx = qx + WK / 2, ly = qz + HK / 2;
+    if (lx < 0 || ly < 0 || lx > WK || ly > HK) continue;
+    if (yDe(hM(lx, ly)) > qy + 0.01) return false;
+  }
+  return true;
+}
+let cambio = true;
+function posNombres() {
+  const w = cont.clientWidth, h = cont.clientHeight;
+  for (const t of ets) {
+    const e = t.e;
+    if (!vis[e.c]) { t.d.style.display = 'none'; t.pant = null; continue; }
+    const zm = e.c === 'pico' ? e.z : hM(e.x, e.y);
+    v3.set(X(e.x), yDe(zm), Zc(e.y)).project(camera);
+    if (v3.z > 1 || Math.abs(v3.x) > 1.05 || Math.abs(v3.y) > 1.05) { t.d.style.display = 'none'; t.pant = null; continue; }
+    if (cambio) t.oculto = !visible(e.x, e.y, zm);
+    if (t.oculto) { t.d.style.display = 'none'; t.pant = null; continue; }
+    const sx = (v3.x + 1) / 2 * w, sy = (1 - v3.y) / 2 * h;
+    t.d.style.display = 'flex'; t.d.style.left = sx + 'px'; t.d.style.top = sy + 'px'; t.pant = [sx, sy];
+  }
+  cambio = false;
+}
+controls.addEventListener('change', () => { cambio = true; });
+
+// ---------- mando
+$('ex').addEventListener('input', ev => { EX = parseFloat(ev.target.value); aplicarRelieve(); cambio = true; });
+for (const c of ['pueblo', 'pico', 'montana', 'rio']) $('c_' + c).addEventListener('change', ev => {
+  vis[c] = ev.target.checked; if (c === 'rio') pintarTextura(); cambio = true; });
+$('c_gira').addEventListener('change', ev => { controls.autoRotate = ev.target.checked; });
+$('b_ini').addEventListener('click', () => { vistaInicial(); cambio = true; });
+$('mt').addEventListener('click', () => { $('mando').classList.toggle('cerrado'); $('mf').textContent = $('mando').classList.contains('cerrado') ? '▸' : '▾'; });
+for (const c of ['pueblo', 'pico', 'montana', 'rio']) if (!E.etiquetas.some(e => e.c === c) && !(c === 'rio' && E.rios.length)) $('c_' + c).parentElement.style.opacity = 0.4;
+
+// ---------- guardar JPG (la vista actual, con títulos y nombres, al doble de resolución)
+function guardar() {
+  const w = cont.clientWidth, h = cont.clientHeight, esc = 2.5, pr0 = renderer.getPixelRatio();
+  renderer.setPixelRatio(esc); renderer.setSize(w, h, false); renderer.render(scene, camera);
+  const c = document.createElement('canvas'); c.width = Math.round(w * esc); c.height = Math.round(h * esc);
+  const g = c.getContext('2d'); g.fillStyle = FONDO; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(renderer.domElement, 0, 0, c.width, c.height);
+  renderer.setPixelRatio(pr0); renderer.setSize(w, h, false);
+  const k = c.width / w;
+  // copia cada texto de la página en su sitio, con su letra y color
+  const texto = (el, alinear) => {
+    if (!el.textContent || el.offsetParent === null) return;
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el), fs = parseFloat(cs.fontSize) * k;
+    g.font = `${cs.fontStyle} ${cs.fontWeight} ${fs}px ${cs.fontFamily}`; g.fillStyle = cs.color; g.textBaseline = 'alphabetic';
+    let t = el.textContent; if (cs.textTransform === 'uppercase') t = t.toUpperCase();
+    if ('letterSpacing' in g) g.letterSpacing = cs.letterSpacing === 'normal' ? '0px' : (parseFloat(cs.letterSpacing) * k) + 'px';
+    const y = (r.top + r.height * 0.78) * k;
+    if (cs.textShadow && cs.textShadow !== 'none') { g.save(); g.shadowColor = cs.textShadow.match(/rgba?\([^)]*\)|#\w+/)?.[0] || '#000'; g.shadowBlur = 6 * k; g.strokeStyle = g.shadowColor; g.lineWidth = 3 * k; g.lineJoin = 'round';
+      g.textAlign = alinear; g.strokeText(t, (alinear === 'right' ? r.right : r.left) * k, y); g.restore(); }
+    g.textAlign = alinear; g.fillText(t, (alinear === 'right' ? r.right : r.left) * k, y);
+  };
+  // pie largo: puede ocupar varias líneas
+  const multi = el => {
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el), fs = parseFloat(cs.fontSize) * k, lh = parseFloat(cs.lineHeight) * k || fs * 1.35;
+    g.font = `${cs.fontWeight} ${fs}px ${cs.fontFamily}`; g.fillStyle = cs.color; g.textAlign = 'left'; if ('letterSpacing' in g) g.letterSpacing = '0px';
+    let linea = '', y = r.top * k + fs; const max = r.width * k + 2;
+    for (const p of el.textContent.split(' ')) { const pr = linea ? linea + ' ' + p : p; if (g.measureText(pr).width > max && linea) { g.fillText(linea, r.left * k, y); y += lh; linea = p; } else linea = pr; }
+    if (linea) g.fillText(linea, r.left * k, y);
+  };
+  for (const id of ['ante', 'tit', 'sub', 'fecha']) texto($(id), 'left');
+  for (const id of ['vista', 'ext', 'autor']) texto($(id), 'right');
+  multi($('fuentes'));
+  for (const t of ets) {
+    if (!t.pant || t.d.style.display === 'none') continue;
+    const tx = t.d.querySelector('.tx'), r = tx.getBoundingClientRect();
+    if (t.e.c === 'pico') {
+      const pt = t.d.querySelector('.pt').getBoundingClientRect(), ln = t.d.querySelector('.ln').getBoundingClientRect();
+      g.strokeStyle = '#f0f2f5'; g.lineWidth = 1.5 * k; g.beginPath(); g.moveTo((ln.left + ln.width / 2) * k, ln.top * k); g.lineTo((ln.left + ln.width / 2) * k, ln.bottom * k); g.stroke();
+      g.fillStyle = 'rgba(13,21,34,0.85)'; g.strokeStyle = '#f0f2f5'; g.lineWidth = 1.5 * k;
+      g.beginPath(); g.roundRect ? g.roundRect(r.left * k, r.top * k, r.width * k, r.height * k, 5 * k) : g.rect(r.left * k, r.top * k, r.width * k, r.height * k); g.fill(); g.stroke();
+      g.fillStyle = '#f0f2f5'; g.beginPath(); g.arc((pt.left + pt.width / 2) * k, (pt.top + pt.height / 2) * k, 4 * k, 0, 2 * Math.PI); g.fill();
+      g.strokeStyle = FONDO; g.lineWidth = 1.5 * k; g.stroke();
+      const cs = getComputedStyle(tx), pl = parseFloat(cs.paddingLeft);
+      g.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * k}px ${cs.fontFamily}`; g.fillStyle = '#f0f2f5'; g.textAlign = 'left'; if ('letterSpacing' in g) g.letterSpacing = '0px';
+      g.fillText(tx.textContent, (r.left + pl + 1.5) * k, (r.top + r.height * 0.72) * k);
+    } else {
+      if (t.e.c === 'pueblo') { const pt = t.d.querySelector('.pt').getBoundingClientRect(); g.fillStyle = '#f0f2f5'; g.beginPath(); g.arc((pt.left + pt.width / 2) * k, (pt.top + pt.height / 2) * k, 3.5 * k, 0, 2 * Math.PI); g.fill(); g.strokeStyle = FONDO; g.lineWidth = 1.5 * k; g.stroke(); }
+      texto(tx, 'left');
+    }
+  }
+  const nom = ((E.titulo || 'zona') + '_3d').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_') + '.jpg';
+  c.toBlob(b => {
+    const u = URL.createObjectURL(b), a = document.createElement('a');
+    a.href = u; a.download = nom; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 4000);
+  }, 'image/jpeg', 0.93);
+}
+$('b_jpg').addEventListener('click', guardar);
+
+// ---------- bucle
+function tamano() { const w = cont.clientWidth, h = cont.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); cambio = true; }
+window.addEventListener('resize', tamano);
+function bucle() {
+  requestAnimationFrame(bucle);
+  controls.update();
+  if (controls.autoRotate) cambio = true;
+  renderer.render(scene, camera);
+  posNombres();
+  $('vista').textContent = 'VISTA DESDE EL ' + rumbo(azimut());
+}
+img.onload = () => { pintarTextura(); };
+img.src = 'data:image/jpeg;base64,' + E.textura;
+aplicarRelieve(); tamano(); vistaInicial(); bucle();
+window.zona3d = {guardar, vistaInicial, renderer, camera, controls, scene};
+})();
+</script>
+</body>
+</html>
