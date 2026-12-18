@@ -18,23 +18,36 @@ LUGARES = [
 ]
 OTRO = "Otro lugar (coordenadas o dibujo)"
 PUERTO = 8765
-_servidor = {}
 
 
 def _servir(carpeta):
-    """Sirve la carpeta de salidas por HTTP dentro de Colab (una vez) para ver el visor en un marco o en otra pestaña."""
-    import functools, http.server, socketserver
+    """Sirve la carpeta de salidas por HTTP dentro de Colab para ver el visor en un marco o en otra pestaña.
+    El servidor se guarda en `sys` para que sobreviva a importlib.reload y a volver a correr la celda; si el puerto
+    está ocupado (p. ej. por un servidor de una versión anterior), usa el siguiente libre."""
+    import functools, http.server, socketserver, sys
     carpeta = os.path.abspath(carpeta)
-    if _servidor.get("carpeta") == carpeta: return PUERTO
-    if "srv" in _servidor:
-        _servidor["srv"].shutdown()
-    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=carpeta)
-    h.log_message = lambda *a, **k: None
-    socketserver.TCPServer.allow_reuse_address = True
-    srv = socketserver.ThreadingTCPServer(("", PUERTO), h)
+    reg = getattr(sys, "_zona3d_servidor", None)
+    if reg and reg.get("carpeta") == carpeta: return reg["puerto"]
+    if reg:
+        try: reg["srv"].shutdown(); reg["srv"].server_close()
+        except Exception: pass
+
+    class Manejador(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a, **k): pass
+
+    class Servidor(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    h = functools.partial(Manejador, directory=carpeta)
+    srv = None
+    for p in [PUERTO] + list(range(PUERTO + 1, PUERTO + 30)) + [0]:
+        try: srv = Servidor(("", p), h); break
+        except OSError: continue
+    if srv is None: raise OSError("No encontré un puerto libre para el visor")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    _servidor.update(srv=srv, carpeta=carpeta)
-    return PUERTO
+    sys._zona3d_servidor = dict(srv=srv, carpeta=carpeta, puerto=srv.server_address[1])
+    return srv.server_address[1]
 
 
 def _en_colab():
