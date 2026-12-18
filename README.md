@@ -30,7 +30,7 @@ Con el MDT de 15 m, lo que quede sin dato o fuera de sus celdas se rellena con C
 - **Sentinel-2 nivel 2A** (ESA), COG del bucket público `sentinel-cogs` (AWS Open Data). Las pasadas se listan por tesela MGRS; el % de nubes sale de la capa SCL (nube media, alta, cirros y sombra) dentro del recuadro.
 - **MDT GEM-15** de 15 m (Google Research, CC BY 4.0), bucket público `climate-and-sustainability/gem-15`. Alturas ortométricas EGM96.
 - **Copernicus DEM GLO-30** (ESA / Airbus), bucket público `copernicus-dem-30m`. Modelo de superficie: incluye la vegetación.
-- **Nombres:** GeoNames (RD y Haití) y OpenStreetMap (Overpass), con las correcciones de `correcciones_nombres.json`.
+- **Nombres:** GeoNames (RD y Haití) y OpenStreetMap (Overpass), con las correcciones de `correcciones_nombres.json`. De ahí salen solo el nombre y el punto: la altura de cada pico se lee del relieve elegido (el punto más alto a menos de 500 m), nunca de GeoNames, de OpenStreetMap ni de la `cota` escrita en las correcciones.
 
 ## Archivos
 - `gem15.py` — lectura de las celdas del MDT GEM-15 (el mismo de mapas_hojas_pergamino).

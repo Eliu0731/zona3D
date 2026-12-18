@@ -391,7 +391,8 @@ def _norm(t):
 
 
 def _correcciones(items, box):
-    """Aplica correcciones_nombres.json (nombres revisados por la autora): cambia el nombre y lo pone en su cima."""
+    """Aplica correcciones_nombres.json (nombres revisados por la autora): cambia el nombre y lo pone en su cima.
+    Aquí solo se usan el nombre y el punto; la altura se lee del DEM (se ignora `cota`)."""
     f = os.path.join(AQUI, "correcciones_nombres.json")
     if not os.path.exists(f): return items
     fam = {"cumbre": "pico", "pueblo": "pueblo"}
@@ -402,7 +403,7 @@ def _correcciones(items, box):
         hit = [it for it in items if it["clase"] == clase and _norm(it["nombre"]) in viejos
                and math.hypot((it["lon"] - lo) * 105, (it["lat"] - la) * 110.6) < 5]
         items = [it for it in items if it not in hit]
-        items.insert(0, dict(nombre=c["a"], lon=lo, lat=la, clase=clase, pop=max([h.get("pop", 0) for h in hit] or [0]), cota=c.get("cota"), fuente="corr"))
+        items.insert(0, dict(nombre=c["a"], lon=lo, lat=la, clase=clase, pop=max([h.get("pop", 0) for h in hit] or [0]), fuente="corr"))
     return items
 
 
@@ -504,7 +505,7 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
     q = np.round((dem_v - zmin) / max(1e-6, zmax - zmin) * 65535).astype("<u2")
     ancho_km = w * g["res"] / 1000; alto_km = h * g["res"] / 1000
     t = Transformer.from_crs(4326, g["epsg"], always_xy=True)
-    # cotas de picos desde el DEM: el máximo en ~250 m alrededor del punto
+    # alturas de los picos: SIEMPRE del DEM elegido (nunca de GeoNames, OSM ni de una cota escrita): el máximo a <500 m del punto
     rad = max(1, int(round(500 / g["res"])))                     # la cima se busca a menos de 500 m del punto
     dc = dem if dem_cotas is None else dem_cotas
     def local(lo, la):
@@ -518,7 +519,6 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
         if cl == "pico":
             for it in lst:
                 x, y = local(it["lon"], it["lat"]); c = int(np.clip(x * 1000 / g["res"], 0, w - 1)); r = int(np.clip(y * 1000 / g["res"], 0, h - 1))
-                if it.get("cota"): it["_z"] = float(it["cota"]); it["_xy"] = (x, y); continue
                 win = dc[max(0, r - rad):r + rad + 1, max(0, c - rad):c + rad + 1]
                 rr, cc = np.unravel_index(win.argmax(), win.shape)
                 r2, c2 = max(0, r - rad) + rr, max(0, c - rad) + cc
