@@ -324,9 +324,9 @@ def _correcciones(items, box):
         if not (box[0] <= lo <= box[2] and box[1] <= la <= box[3]): continue
         viejos = {_norm(n) for n in c.get("de", [])} | {_norm(c["a"])}
         hit = [it for it in items if it["clase"] == clase and _norm(it["nombre"]) in viejos
-               and math.hypot((it["lon"] - lo) * 105, (it["lat"] - la) * 110.6) < 3]
+               and math.hypot((it["lon"] - lo) * 105, (it["lat"] - la) * 110.6) < 5]
         items = [it for it in items if it not in hit]
-        items.append(dict(nombre=c["a"], lon=lo, lat=la, clase=clase, pop=max([h.get("pop", 0) for h in hit] or [0]), cota=c.get("cota")))
+        items.insert(0, dict(nombre=c["a"], lon=lo, lat=la, clase=clase, pop=max([h.get("pop", 0) for h in hit] or [0]), cota=c.get("cota"), fuente="corr"))
     return items
 
 
@@ -346,7 +346,7 @@ def reunir_nombres(box, trabajo, capas=("pueblos", "picos", "montanas", "rios"))
         if fc == "P": cl = "pueblo"
         elif fc == "T": cl = "pico" if fcode in _FC_PICO else "montana" if fcode in _FC_SIERRA else None
         elif fc == "H" and fcode in _FC_RIO: cl = "rio"
-        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop + (100000 if fcode.startswith("PPLA") or fcode == "PPLC" else 0)))
+        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop + (100000 if fcode.startswith("PPLA") or fcode == "PPLC" else 0), fuente="gn"))
     d = _osm(box, os.path.join(trabajo, f"osm_{lon0:.3f}_{lat0:.3f}_{lon1:.3f}_{lat1:.3f}.json"))
     for e in d.get("elements", []):
         t = e.get("tags", {}); nom = (t.get("name") or "").strip()
@@ -370,7 +370,7 @@ def reunir_nombres(box, trabajo, capas=("pueblos", "picos", "montanas", "rios"))
         pop = {"city": 50000, "town": 10000, "village": 1000, "hamlet": 100}.get(pl, 0)
         try: pop = max(pop, int(t.get("population", 0)))
         except ValueError: pass
-        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop, trazos=trazos, rio_mayor=(ww == "river")))
+        if cl: items.append(dict(nombre=nom, lon=lo, lat=la, clase=cl, pop=pop, trazos=trazos, rio_mayor=(ww == "river"), fuente="osm"))
     items = _correcciones(items, box)
     fin = []                                                         # duplicados: mismo nombre y clase a < 2,5 km (ríos: se juntan sus trazos)
     for it in items:
@@ -383,6 +383,8 @@ def reunir_nombres(box, trabajo, capas=("pueblos", "picos", "montanas", "rios"))
                 dup["trazos"] = (dup.get("trazos") or []) + it["trazos"]
                 if not dup.get("_osm"): dup["lon"], dup["lat"], dup["_osm"] = it["lon"], it["lat"], True
             dup["rio_mayor"] = dup.get("rio_mayor") or it.get("rio_mayor")
+            if it["clase"] == "pico" and it.get("fuente") == "osm" and dup.get("fuente") == "gn":   # la cima de OSM suele estar en la cumbre;
+                dup["lon"], dup["lat"], dup["fuente"] = it["lon"], it["lat"], "osm"                # la de GeoNames a veces cae lejos
             continue
         if it.get("trazos"): it["_osm"] = True
         fin.append(it)
@@ -426,7 +428,7 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
     ancho_km = w * g["res"] / 1000; alto_km = h * g["res"] / 1000
     t = Transformer.from_crs(4326, g["epsg"], always_xy=True)
     # cotas de picos desde el DEM: el máximo en ~250 m alrededor del punto
-    rad = max(1, int(round(250 / g["res"])))
+    rad = max(1, int(round(500 / g["res"])))                     # la cima se busca a menos de 500 m del punto
     dc = dem if dem_cotas is None else dem_cotas
     def local(lo, la):
         x, y = t.transform(lo, la)

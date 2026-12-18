@@ -43,7 +43,13 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
 #mando input[type=range]{width:100%}
 #mando button{width:100%;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #3a4558;background:#1b2536;color:#f0f2f5;font:inherit;cursor:pointer}
 #mando button:hover{background:#26324a}
-#mando .t{font-weight:500;cursor:pointer;display:flex;justify-content:space-between}
+#mando .t{font-weight:500;cursor:pointer;display:flex;justify-content:space-between;align-items:center}
+#mando .x{margin-left:10px;padding:0 4px;color:#96a0af;cursor:pointer;font-size:15px}
+#mando .x:hover{color:#fff}
+#mando.oculto{display:none}
+#abrir{position:absolute;right:3.2vmin;top:calc(3vmin + max(44px,6vmin));display:none;padding:6px 12px;border-radius:16px;border:1px solid #3a4558;
+  background:rgba(13,21,34,.86);color:#d6dbe3;font:inherit;font-size:13px;cursor:pointer}
+#abrir:hover{background:#26324a}
 #ayuda{position:absolute;left:50%;bottom:1.2vmin;transform:translateX(-50%);font-size:12px;color:#5d6778;pointer-events:none}
 </style>
 </head>
@@ -55,7 +61,7 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
 <div id="pie" class="capa"><div id="fecha"></div><div id="fuentes"></div></div>
 <div id="autor" class="capa"></div>
 <div id="mando">
-  <div class="t" id="mt"><span>Ajustes</span><span id="mf">▾</span></div>
+  <div class="t"><span id="mt" style="flex:1">Ajustes <span id="mf">▾</span></span><span class="x" id="cerrar" title="Ocultar el panel (tecla H)">✕</span></div>
   <div class="cuerpo">
     <div class="fila"><span>Relieve</span><span id="exv"></span></div>
     <input id="ex" type="range" min="1" max="4" step="0.1">
@@ -66,6 +72,7 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
     <button id="b_jpg">Guardar JPG de esta vista</button>
   </div>
 </div>
+<button id="abrir" title="Mostrar el panel (tecla H)">⚙ Ajustes</button>
 <div id="ayuda">Arrastra para girar · rueda para acercar · clic derecho para mover</div>
 <script>/*__THREE__*/</script>
 <script>
@@ -214,8 +221,28 @@ const ets = E.etiquetas.map(e => {
   else if (e.c === 'pueblo') { const pt = document.createElement('div'); pt.className = 'pt'; d.append(pt, tx); }
   else d.append(tx);
   capaN.appendChild(d);
-  return {e, d, oculto: false};
+  return {e, d, oculto: false, tapado: false, tx, ln: d.querySelector('.ln')};
 });
+// prioridad: picos (más altos primero), pueblos, montañas, ríos; dentro de cada capa, el orden que trae (de mayor a menor)
+const RANGO = {pico: 0, pueblo: 1, montana: 2, rio: 3};
+const ordenados = ets.map((t, i) => [t, i]).sort((a, b) => (RANGO[a[0].e.c] - RANGO[b[0].e.c]) || (a[0].e.c === 'pico' ? b[0].e.z - a[0].e.z : a[1] - b[1])).map(a => a[0]);
+const solapa = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+function despejar() {                           // oculta los rótulos que se enciman; a los picos primero les alarga la línea
+  const base = Math.max(18, 0.032 * Math.min(innerWidth, innerHeight)), puestos = [], m = 3;
+  for (const t of ordenados) {
+    t.tapado = false;
+    if (!t.pant) continue;
+    const pasos = t.e.c === 'pico' ? [0, 34, 68, 102] : [0];
+    let ok = false;
+    for (const extra of pasos) {
+      if (t.ln) t.ln.style.height = (base + extra) + 'px';
+      const r = (t.e.c === 'pico' ? t.tx : t.d).getBoundingClientRect();
+      const q = {left: r.left - m, right: r.right + m, top: r.top - m, bottom: r.bottom + m};
+      if (!puestos.some(p => solapa(p, q))) { puestos.push(q); ok = true; break; }
+    }
+    if (!ok) { t.tapado = true; t.d.style.display = 'none'; t.pant = null; }
+  }
+}
 const v3 = new THREE.Vector3();
 function visible(x, y, zm) {                   // ¿lo tapa el relieve? se recorre el rayo desde la cámara
   const p = new THREE.Vector3(X(x), yDe(zm) + 0.02, Zc(y)), c = camera.position;
@@ -238,10 +265,11 @@ function posNombres() {
     v3.set(X(e.x), yDe(zm), Zc(e.y)).project(camera);
     if (v3.z > 1 || Math.abs(v3.x) > 1.05 || Math.abs(v3.y) > 1.05) { t.d.style.display = 'none'; t.pant = null; continue; }
     if (cambio) t.oculto = !visible(e.x, e.y, zm);
-    if (t.oculto) { t.d.style.display = 'none'; t.pant = null; continue; }
+    if (t.oculto || (!cambio && t.tapado)) { t.d.style.display = 'none'; t.pant = null; continue; }
     const sx = (v3.x + 1) / 2 * w, sy = (1 - v3.y) / 2 * h;
     t.d.style.display = 'flex'; t.d.style.left = sx + 'px'; t.d.style.top = sy + 'px'; t.pant = [sx, sy];
   }
+  if (cambio) despejar();
   cambio = false;
 }
 controls.addEventListener('change', () => { cambio = true; });
@@ -252,6 +280,13 @@ for (const c of ['pueblo', 'pico', 'montana', 'rio']) $('c_' + c).addEventListen
   vis[c] = ev.target.checked; if (c === 'rio') pintarTextura(); cambio = true; });
 $('c_gira').addEventListener('change', ev => { controls.autoRotate = ev.target.checked; });
 $('b_ini').addEventListener('click', () => { vistaInicial(); cambio = true; });
+function panel(ver) {
+  $('mando').classList.toggle('oculto', !ver); $('abrir').style.display = ver ? 'none' : 'block';
+  $('ayuda').style.display = ver ? '' : 'none';
+}
+$('cerrar').addEventListener('click', ev => { ev.stopPropagation(); panel(false); });
+$('abrir').addEventListener('click', () => panel(true));
+window.addEventListener('keydown', ev => { if ((ev.key === 'h' || ev.key === 'H') && !ev.ctrlKey && !ev.metaKey && ev.target.tagName !== 'INPUT') panel($('mando').classList.contains('oculto')); });
 $('mt').addEventListener('click', () => { $('mando').classList.toggle('cerrado'); $('mf').textContent = $('mando').classList.contains('cerrado') ? '▸' : '▾'; });
 for (const c of ['pueblo', 'pico', 'montana', 'rio']) if (!E.etiquetas.some(e => e.c === c) && !(c === 'rio' && E.rios.length)) $('c_' + c).parentElement.style.opacity = 0.4;
 

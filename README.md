@@ -6,7 +6,7 @@ Cualquier lugar como **bloque 3D que se gira con el ratón**: la pasada de Senti
 
 **Panel en Colab** (`zona3d_colab.ipynb`, sin GPU): eliges el recuadro escribiendo sus coordenadas o dibujándolo en el mapa, buscas las pasadas con su % de nubes dentro del recuadro, eliges capas y pulsas **Generar 3D** (`panel_zona3d.py`). El resultado es un HTML autónomo (`salidas_zona3d/…_3d.html`) que abre en cualquier navegador sin internet.
 
-**En el visor:** arrastrar gira, la rueda acerca, clic derecho mueve. El cuadro «Ajustes» cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
+**En el visor:** arrastrar gira, la rueda acerca, clic derecho mueve. El cuadro «Ajustes» (se oculta con la ✕ o la tecla H y vuelve con «⚙ Ajustes») cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
 
 ```python
 import zona3d
@@ -34,6 +34,6 @@ r["html"]
 ## Límites
 - Recuadro de 1 a 80 km de lado. Hasta 40 km la imagen va a 10 m; de 40 a 80 km, a 20 m.
 - El relieve del visor se simplifica a ~640 puntos por lado (unos 40 m en un recuadro de 25 km).
-- Los nombres dependen de GeoNames y OpenStreetMap: si no responden, el visor sale sin nombres.
+- Los nombres dependen de GeoNames y OpenStreetMap: si no responden, el visor sale sin nombres. Cuando dos rótulos se enciman, el visor alarga la línea del pico o esconde el de menos prioridad (picos, luego pueblos, montañas y ríos); al girar vuelven a aparecer.
 
 Créditos: @elisaurysuárez
