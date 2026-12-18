@@ -1,8 +1,8 @@
-# Zona 3D — Sentinel-2 sobre relieve Copernicus
+# Zona 3D — Sentinel-2 sobre el relieve
 
 [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Eliu0731/zona3D/blob/main/zona3d_colab.ipynb)
 
-Cualquier lugar como **bloque 3D que se gira con el ratón**: la pasada de Sentinel-2 en color natural sobre el modelo de elevación Copernicus GLO-30, con pueblos, picos, montañas y ríos.
+Cualquier lugar como **bloque 3D que se gira con el ratón**: la pasada de Sentinel-2 en color natural sobre el **MDT de 15 m** (GEM-15) o Copernicus GLO-30, con pueblos, picos, montañas y ríos.
 
 **Panel en Colab** (`zona3d_colab.ipynb`, sin GPU): eliges el recuadro escribiendo sus coordenadas o dibujándolo en el mapa, buscas las pasadas con su % de nubes dentro del recuadro, eliges capas y pulsas **Generar 3D** (`panel_zona3d.py`). El resultado es un HTML autónomo (`salidas_zona3d/…_3d.html`) que abre en cualquier navegador sin internet.
 
@@ -19,12 +19,21 @@ r["html"]
 
 `mosaico=4` une las cuatro pasadas menos nubladas (mediana sin nubes por píxel), útil en la Cordillera Central.
 
+**Relieve** (en el panel, «Relieve»; en Python, `relieve=`):
+- `gem15` (por defecto): MDT de 15 m GEM-15 de Google, leído del bucket público (`gem15.py`). Es terreno sin vegetación.
+- `drive`: tu `GEM15_DTM_15m_RD.tif` en Google Drive (el panel monta Drive y lo busca; `ruta_drive=` para dar la ruta).
+- `cop30`: Copernicus GLO-30 de 30 m (modelo de superficie, con la vegetación).
+
+Con el MDT de 15 m, lo que quede sin dato o fuera de sus celdas se rellena con Copernicus de 30 m, y el pie del visor dice qué parte salió de cada uno. «Detalle 3D» (`detalle=`) fija cuántos puntos por lado lleva el bloque: 640, 1024 (por defecto) o 1600.
+
 ## Fuentes
 - **Sentinel-2 nivel 2A** (ESA), COG del bucket público `sentinel-cogs` (AWS Open Data). Las pasadas se listan por tesela MGRS; el % de nubes sale de la capa SCL (nube media, alta, cirros y sombra) dentro del recuadro.
+- **MDT GEM-15** de 15 m (Google Research, CC BY 4.0), bucket público `climate-and-sustainability/gem-15`. Alturas ortométricas EGM96.
 - **Copernicus DEM GLO-30** (ESA / Airbus), bucket público `copernicus-dem-30m`. Modelo de superficie: incluye la vegetación.
 - **Nombres:** GeoNames (RD y Haití) y OpenStreetMap (Overpass), con las correcciones de `correcciones_nombres.json`.
 
 ## Archivos
+- `gem15.py` — lectura de las celdas del MDT GEM-15 (el mismo de mapas_hojas_pergamino).
 - `zona3d.py` — búsqueda de pasadas, lectura de imagen y relieve, nombres y armado del visor.
 - `panel_zona3d.py` — panel de Colab (ipywidgets + mapa ipyleaflet para dibujar el recuadro).
 - `visor_plantilla.html` — visor 3D (three.js).
@@ -33,7 +42,7 @@ r["html"]
 
 ## Límites
 - Recuadro de 1 a 80 km de lado. Hasta 40 km la imagen va a 10 m; de 40 a 80 km, a 20 m.
-- El relieve del visor se simplifica a ~640 puntos por lado (unos 40 m en un recuadro de 25 km).
+- El relieve del visor se simplifica a los puntos por lado de «Detalle 3D» (con 1024, unos 25 m en un recuadro de 25 km).
 - Los nombres dependen de GeoNames y OpenStreetMap: si no responden, el visor sale sin nombres. Cuando dos rótulos se enciman, el visor alarga la línea del pico o esconde el de menos prioridad (picos, luego pueblos, montañas y ríos); al girar vuelven a aparecer.
 
 Créditos: @elisaurysuárez

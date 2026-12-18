@@ -163,6 +163,12 @@ def mostrar(carpeta="salidas_zona3d"):
     b_buscar.on_click(buscar)
 
     # ---------------- relieve, nombres y color
+    relieve = W.Dropdown(options=[("MDT 15 m · GEM-15 de Google (automático)", "gem15"),
+                                  ("MDT 15 m · mi archivo en Drive (GEM15_DTM_15m_RD.tif)", "drive"),
+                                  ("Copernicus GLO-30 (30 m)", "cop30")], value="gem15", description="Relieve", style=est, layout=lay)
+    relieve_txt = W.HTML("<small>Con el MDT de 15 m, lo que quede fuera de su cobertura se rellena con Copernicus de 30 m.</small>")
+    detalle = W.Dropdown(options=[("normal · 640 puntos por lado (más liviano)", 640), ("alto · 1024 puntos por lado", 1024),
+                                  ("máximo · 1600 puntos por lado (pesado)", 1600)], value=1024, description="Detalle 3D", style=est, layout=lay)
     exag = W.FloatSlider(value=1.5, min=1.0, max=4.0, step=0.1, description="Exageración", style=est, layout=lay, readout_format=".1f")
     capas = {k: W.Checkbox(value=True, description=t, indent=False, layout=W.Layout(width="110px"))
              for k, t in (("pueblos", "Pueblos"), ("picos", "Picos"), ("montanas", "Montañas"), ("rios", "Ríos"))}
@@ -189,6 +195,7 @@ def mostrar(carpeta="salidas_zona3d"):
             pasada = ps[pas.value] if ps and pas.value is not None else None
             r = zona3d.generar(box, titulo=titulo.value.strip(), antetitulo=ante.value.strip(), pasada=pasada, pasadas=ps,
                                mosaico=n_mos.value if modo.value == "mosaico" else 0, dias=dias.value, exageracion=exag.value,
+                               relieve=relieve.value, detalle=detalle.value,
                                capas=[k for k, c in capas.items() if c.value], max_nombres=max_nom.value,
                                gamma=gamma.value, saturacion=satur.value, carpeta=carpeta, progreso=_prog)
             barra.bar_style = "success"
@@ -196,6 +203,10 @@ def mostrar(carpeta="salidas_zona3d"):
             if usadas and not ps:                                           # se buscó dentro de generar
                 pas_txt.value = "<small>Usé " + html.escape(zona3d.texto_pasada(usadas[0])) + "</small>"
             n = os.path.basename(r["html"])
+            rinfo = r.get("relieve") or {}
+            if relieve.value != "cop30" and rinfo.get("pct_15m", 0) < 99.5:
+                txt.value = (f"<small>listo · el MDT de 15 m cubre el {rinfo.get('pct_15m', 0):.0f} % del recuadro; "
+                             "el resto salió de Copernicus de 30 m</small>")
             with salida:
                 _ver(r["html"], carpeta, colab)
                 nombres = r["escena"]["etiquetas"]
@@ -219,10 +230,10 @@ def mostrar(carpeta="salidas_zona3d"):
     al_lugar()
     caja_box = W.VBox([lugar, W.HBox([oeste, este]), W.HBox([sur, norte]), tam, ayuda_box, titulo, ante])
     ui = W.VBox([
-        W.HTML("<h3 style='margin:4px 0'>Zona 3D · Sentinel-2 sobre relieve Copernicus</h3>"),
+        W.HTML("<h3 style='margin:4px 0'>Zona 3D · Sentinel-2 sobre el relieve (MDT 15 m o Copernicus 30 m)</h3>"),
         W.HBox([caja_box, W.Box([mapa], layout=W.Layout(flex="1", min_width="380px"))] if hasattr(mapa, "center") else [caja_box, mapa]),
         W.HTML("<b>Imagen</b>"), W.HBox([dias, dias_txt]), b_buscar, pas, pas_txt, modo, n_mos,
-        W.HTML("<b>Relieve y nombres</b>"), exag, W.HBox(list(capas.values())), max_nom, color_box,
+        W.HTML("<b>Relieve y nombres</b>"), relieve, relieve_txt, detalle, exag, W.HBox(list(capas.values())), max_nom, color_box,
         b_gen, barra, txt, salida,
     ])
     display(ui)

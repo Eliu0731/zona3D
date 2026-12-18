@@ -8,7 +8,8 @@ en color natural sobre el modelo de elevación Copernicus GLO-30.
 
 Fuentes, todas públicas y sin cuenta:
 - Sentinel-2 nivel 2A en COG (bucket sentinel-cogs de AWS Open Data, Element 84 / ESA).
-- Copernicus DEM GLO-30 (bucket copernicus-dem-30m de AWS Open Data, ESA / Airbus).
+- Relieve: MDT GEM-15 de 15 m (Google, CC BY 4.0; gem15.py) por defecto, o Copernicus DEM GLO-30 (bucket copernicus-dem-30m
+  de AWS Open Data, ESA / Airbus). Lo que el MDT de 15 m no cubre se rellena con Copernicus.
 - Nombres: GeoNames (DO, HT) y OpenStreetMap (Overpass).
 """
 import base64, csv, io, json, math, os, re, zipfile
@@ -243,32 +244,107 @@ def color_natural(rgb, gamma=0.85, saturacion=1.0, brillo=1.0):
 
 
 # ------------------------------------------------------------------ relieve
-def leer_dem(box, g, progreso=None):
-    """Copernicus GLO-30 en la malla `g` (bilineal). El mar y las celdas sin datos quedan a 0 m."""
+RELIEVES = {
+    "gem15": "MDT 15 m · GEM-15 de Google",
+    "drive": "MDT 15 m · mi archivo GEM-15 en Drive",
+    "cop30": "Copernicus GLO-30 (30 m)",
+}
+
+
+def _leer_float(src_path, g, dst):
+    """Lee un raster de alturas (local o COG remoto) en la malla `g`, bilineal, y lo pone donde `dst` aún es NaN."""
+    import rasterio
+    from rasterio.warp import reproject, Resampling, transform_bounds
+    from rasterio.windows import from_bounds
+    x1 = g["x0"] + g["ancho"] * g["res"]; y0 = g["y1"] - g["alto"] * g["res"]
+    ruta = ("/vsicurl/" + src_path) if str(src_path).startswith("http") else src_path
+    with _env(), rasterio.open(ruta) as src:
+        b = transform_bounds(f"EPSG:{g['epsg']}", src.crs, g["x0"], y0, x1, g["y1"], densify_pts=21)
+        sb = src.bounds; m = 4 * abs(src.transform.a)
+        b = (max(b[0] - m, sb.left), max(b[1] - m, sb.bottom), min(b[2] + m, sb.right), min(b[3] + m, sb.top))
+        if b[0] >= b[2] or b[1] >= b[3]: return dst
+        win = from_bounds(*b, src.transform).round_offsets().round_lengths()
+        a = src.read(1, window=win, masked=True).astype(np.float32).filled(np.nan)
+        if src.nodata is not None and not np.isnan(src.nodata): a[a == src.nodata] = np.nan
+        a[a < -1000] = np.nan
+        tmp = np.full(dst.shape, np.nan, np.float32)
+        reproject(a, tmp, src_transform=src.window_transform(win), src_crs=src.crs, src_nodata=np.nan,
+                  dst_transform=g["transform"], dst_crs=f"EPSG:{g['epsg']}", dst_nodata=np.nan, resampling=Resampling.bilinear)
+    hueco = np.isnan(dst) & ~np.isnan(tmp)
+    dst[hueco] = tmp[hueco]
+    return dst
+
+
+def _copernicus(box, g, dst):
     import rasterio
     from rasterio.merge import merge
     from rasterio.warp import reproject, Resampling
     lon0, lat0, lon1, lat1 = box
-    urls = []
-    for la in range(math.floor(lat0 - 0.05), math.floor(lat1 + 0.05) + 1):
-        for lo in range(math.floor(lon0 - 0.05), math.floor(lon1 + 0.05) + 1):
-            ns = f"{'N' if la >= 0 else 'S'}{abs(la):02d}"; ew = f"{'E' if lo >= 0 else 'W'}{abs(lo):03d}"
-            n = f"Copernicus_DSM_COG_10_{ns}_00_{ew}_00_DEM"; urls.append(f"{DEM}{n}/{n}.tif")
-    if progreso: progreso(0, f"relieve: {len(urls)} celda(s) de 1°")
     srcs = []
     with _env():
-        for u in urls:
-            try: srcs.append(rasterio.open(u))
-            except Exception: pass                                   # celda de mar: no existe
-        dem = np.zeros((g["alto"], g["ancho"]), np.float32)
-        if not srcs: return dem
+        for la in range(math.floor(lat0 - 0.05), math.floor(lat1 + 0.05) + 1):
+            for lo in range(math.floor(lon0 - 0.05), math.floor(lon1 + 0.05) + 1):
+                ns = f"{'N' if la >= 0 else 'S'}{abs(la):02d}"; ew = f"{'E' if lo >= 0 else 'W'}{abs(lo):03d}"
+                n = f"Copernicus_DSM_COG_10_{ns}_00_{ew}_00_DEM"
+                try: srcs.append(rasterio.open(f"{DEM}{n}/{n}.tif"))
+                except Exception: pass                                   # celda de mar: no existe
+        if not srcs: return dst
         mos, mtr = merge(srcs, bounds=(lon0 - 0.03, lat0 - 0.03, lon1 + 0.03, lat1 + 0.03), nodata=-32767)
-        for s in srcs: s.close()
+        for s_ in srcs: s_.close()
     a = mos[0].astype(np.float32); a[a < -1000] = np.nan
-    reproject(a, dem, src_transform=mtr, src_crs="EPSG:4326", src_nodata=np.nan, dst_transform=g["transform"],
+    tmp = np.full(dst.shape, np.nan, np.float32)
+    reproject(a, tmp, src_transform=mtr, src_crs="EPSG:4326", src_nodata=np.nan, dst_transform=g["transform"],
               dst_crs=f"EPSG:{g['epsg']}", dst_nodata=np.nan, resampling=Resampling.bilinear)
-    dem = np.nan_to_num(dem, nan=0.0)
-    return np.maximum(dem, 0)
+    hueco = np.isnan(dst) & ~np.isnan(tmp)
+    dst[hueco] = tmp[hueco]
+    return dst
+
+
+def dem_drive(ruta=""):
+    """Tu GEM15_DTM_15m_RD.tif en Google Drive (la ruta escrita o la que encuentre); monta Drive. None si no está."""
+    import glob, shutil
+    try:
+        from google.colab import drive
+        if not os.path.isdir("/content/drive"): drive.mount("/content/drive")
+    except ImportError:
+        return ruta if ruta and os.path.exists(ruta) else None
+    dem = ruta if ruta and os.path.exists(ruta) else None
+    if not dem:
+        for patron in ("/content/drive/MyDrive/**/GEM15_DTM_15m_RD.tif", "/content/drive/Shareddrives/**/GEM15_DTM_15m_RD.tif"):
+            h = glob.glob(patron, recursive=True)
+            if h: dem = h[0]; break
+    if not dem: return None
+    if not os.path.exists("dem15_local.tif"): shutil.copy(dem, "dem15_local.tif")
+    return "dem15_local.tif"
+
+
+def leer_dem(box, g, fuente="gem15", ruta_drive="", progreso=None):
+    """Alturas (m) en la malla `g`. `fuente`: gem15 (MDT 15 m de Google, lectura remota), drive (tu GEM15_DTM_15m_RD.tif)
+    o cop30 (Copernicus GLO-30). Con el MDT de 15 m, lo que no cubre (fuera de sus celdas o sin dato) se rellena con
+    Copernicus. Devuelve (dem, info) con info = dict(fuente, pct_15m)."""
+    dem = np.full((g["alto"], g["ancho"]), np.nan, np.float32)
+    usado = None
+    if fuente == "drive":
+        r = dem_drive(ruta_drive)
+        if r:
+            if progreso: progreso(0, "relieve: tu MDT de 15 m en Drive")
+            try: _leer_float(r, g, dem); usado = "drive"
+            except Exception as e: _aviso("  no pude leer tu MDT de Drive:", repr(e)[:80])
+        else: _aviso("  no encontré GEM15_DTM_15m_RD.tif en tu Drive: uso el MDT de 15 m remoto")
+        if usado is None: fuente = "gem15"
+    if fuente == "gem15":
+        import gem15
+        urls = gem15.fuentes(box)
+        if progreso: progreso(0, f"relieve: MDT de 15 m (GEM-15), {len(urls)} celda(s)")
+        for u in urls:
+            try: _leer_float(u, g, dem); usado = "gem15"
+            except Exception as e: _aviso("  celda GEM-15 no disponible:", u.split("/gem-15/")[-1].split("/dtm")[0], repr(e)[:60])
+    pct = 100 * float((~np.isnan(dem)).mean()) if usado else 0.0
+    if pct < 100:
+        if progreso: progreso(0.5, "relieve: Copernicus GLO-30" + (" para lo que falta" if usado else ""))
+        _copernicus(box, g, dem)
+    dem = np.maximum(np.nan_to_num(dem, nan=0.0), 0)
+    return dem, dict(fuente=usado or "cop30", pct_15m=round(pct, 1))
 
 
 # ------------------------------------------------------------------ nombres
@@ -412,7 +488,8 @@ def _fuente_b64(nombre):
 
 
 def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
-                 max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=640, dem_cotas=None):
+                 max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=1024, dem_cotas=None,
+                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación."):
     """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
     from pyproj import Transformer
     h, w = dem.shape
@@ -464,8 +541,7 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
                 alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
                 etiquetas=etiquetas, rios=rios, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
                 extension=f"{ancho_km:.0f} × {alto_km:.0f} km", autor=AUTOR,
-                pie=("Imagen: Copernicus Sentinel-2 nivel 2A (ESA). Elevación: Copernicus DEM GLO-30 (ESA / Airbus). "
-                     "Alturas de los picos tomadas del modelo de elevación, que incluye la vegetación. Nombres: GeoNames y OpenStreetMap."),
+                pie=f"Imagen: Copernicus Sentinel-2 nivel 2A (ESA). {elevacion} Alturas de los picos tomadas del modelo de elevación. Nombres: GeoNames y OpenStreetMap.",
                 recuadro=[round(v, 5) for v in box])
 
 
@@ -483,7 +559,8 @@ def visor_html(escena):
 
 
 # ------------------------------------------------------------------ todo junto
-def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0, dias=90, exageracion=1.5,
+def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0, dias=90, exageracion=1.5, relieve="gem15", ruta_drive="",
+            detalle=1024,
             capas=("pueblos", "picos", "montanas", "rios"), max_nombres=None, gamma=0.85, saturacion=1.0,
             carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None):
     """Genera el visor 3D del recuadro. `pasada`: una de buscar_pasadas (si no, la más reciente despejada).
@@ -503,28 +580,40 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     lado_km = max((box[2] - box[0]) * 111.32 * math.cos(math.radians(box[1])), (box[3] - box[1]) * 110.57)
     res_img = 10 if lado_km <= 40 else 20 if lado_km <= 80 else 40               # textura de hasta ~4000 px
     g10 = malla(box, res_img)
-    g30 = malla(box, 30)
+    g30 = malla(box, 30 if relieve == "cop30" else 15)
     rgb = leer_color(usadas, g10, progreso=tramo(0.25, 0.7))
     img = color_natural(rgb, gamma=gamma, saturacion=saturacion)
-    pr(0.72, "relieve Copernicus GLO-30")
-    dem = leer_dem(box, g30)
+    pr(0.72, "relieve")
+    dem, info = leer_dem(box, g30, fuente=relieve, ruta_drive=ruta_drive, progreso=tramo(0.72, 0.8))
     if dem.max() <= 0: _aviso("  aviso: el recuadro no tiene relieve (¿todo mar?)")
     from scipy.ndimage import gaussian_filter
     dem_crudo = dem; dem = gaussian_filter(dem, 0.6)                  # la forma va suavizada; las cotas, del DEM tal cual
     pr(0.8, "nombres (GeoNames y OpenStreetMap)")
     nombres = reunir_nombres(box, trabajo, capas) if capas else []
+    quince = info["fuente"] in ("gem15", "drive")
+    if quince and info["pct_15m"] >= 99.5:
+        sobre = "el modelo del terreno de 15 m (GEM-15)"
+        elev = "Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0), terreno sin vegetación."
+    elif quince:
+        sobre = "el modelo del terreno de 15 m (GEM-15) y Copernicus (30 m)"
+        elev = (f"Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0) en el {info['pct_15m']:.0f} % del recuadro; "
+                "el resto, Copernicus DEM GLO-30 (ESA / Airbus).")
+    else:
+        sobre = "el modelo de elevación Copernicus (30 m)"
+        elev = "Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación."
     if len(usadas) == 1:
         p = usadas[0]; fecha = f"{fecha_txt(p['fecha']).upper()}  ·  {SAT.get(p['sat'], p['sat']).upper()}"
-        sub = "Color natural de Sentinel-2 sobre el modelo de elevación Copernicus (30 m)"
+        sub = f"Color natural de Sentinel-2 sobre {sobre}"
     else:
         fs = sorted(p["fecha"] for p in usadas)
         fecha = f"MOSAICO DE {len(usadas)} PASADAS  ·  {fecha_txt(fs[0]).upper()} A {fecha_txt(fs[-1]).upper()}"
-        sub = "Mosaico sin nubes de Sentinel-2 sobre el modelo de elevación Copernicus (30 m)"
+        sub = f"Mosaico sin nubes de Sentinel-2 sobre {sobre}"
     pr(0.9, "armando el visor 3D")
     esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
-                       exageracion=exageracion, dem_cotas=dem_crudo, **({"max_nombres": max_nombres} if max_nombres else {}))
+                       exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
+                       **({"max_nombres": max_nombres} if max_nombres else {}))
     slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
     f = os.path.join(carpeta, f"{slug}_3d.html")
     open(f, "w", encoding="utf-8").write(visor_html(esc))
     pr(1, "listo")
-    return dict(html=f, pasadas_usadas=usadas, escena=esc)
+    return dict(html=f, pasadas_usadas=usadas, escena=esc, relieve=info)
