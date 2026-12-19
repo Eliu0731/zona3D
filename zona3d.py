@@ -100,19 +100,33 @@ def _leer_en_malla(url, g, dst, resampling, res_lectura=None):
 
 
 # ------------------------------------------------------------------ Sentinel-2: buscar pasadas
+def _id_mgrs(zona, e, n):
+    """Cuadro de 100 km del MGRS (dos letras) para un punto en UTM de la `zona` dada."""
+    cols = ("ABCDEFGH", "JKLMNPQR", "STUVWXYZ")[(zona - 1) % 3]
+    filas = "ABCDEFGHJKLMNPQRSTUV"
+    k = int(e // 100000) - 1
+    if not 0 <= k < 8: return None
+    return cols[k] + filas[(int(n // 100000) + (5 if zona % 2 == 0 else 0)) % 20]
+
+
 def _teselas_mgrs(box):
-    import mgrs
-    m = mgrs.MGRS(); lon0, lat0, lon1, lat1 = box; s = set()
-    n = 12
+    """Teselas de Sentinel-2 que tocan el recuadro, también las de la zona UTM vecina cuando el recuadro
+    está cerca del borde de zona (ahí las pasadas pueden venir solo en las teselas de la otra zona)."""
+    from pyproj import Transformer
+    lon0, lat0, lon1, lat1 = box; s = set(); n = 12
+    bandas = "CDEFGHJKLMNPQRSTUVWX"
     for i in range(n + 1):
         for j in range(n + 1):
             lo = lon0 + (lon1 - lon0) * i / n; la = lat0 + (lat1 - lat0) * j / n
-            s.add(m.toMGRS(la, lo, MGRSPrecision=0))
-    out = []
-    for t in sorted(s):
-        mm = re.match(r"(\d{1,2})([C-X])([A-Z]{2})", t)
-        if mm: out.append((int(mm.group(1)), mm.group(2), mm.group(3)))
-    return out
+            z = int((lo + 180) // 6) + 1; banda = bandas[min(19, int((la + 80) // 8))]
+            for zona in {z, z - 1, z + 1}:
+                if zona < 1 or zona > 60: continue
+                centro = -183 + 6 * zona
+                if abs(lo - centro) > 3.9: continue                 # fuera del alcance de las teselas de esa zona
+                e, nn = Transformer.from_crs(4326, (32600 if la >= 0 else 32700) + zona, always_xy=True).transform(lo, la)
+                cid = _id_mgrs(zona, e, nn)
+                if cid: s.add((zona, banda, cid))
+    return sorted(s)
 
 
 def _listar(prefijo):
@@ -201,7 +215,7 @@ def texto_pasada(p):
 CLARO = (4, 5, 7)                          # SCL: vegetación, suelo desnudo, sin clasificar (sin nube, agua ni sombra)
 
 
-def leer_color(pasadas, g, progreso=None, con_mascara=False):
+def leer_color(pasadas, g, progreso=None, con_mascara=False, relleno=()):
     """RGB (alto, ancho, 3) en reflectancia cruda. Con una pasada: esa imagen. Con varias: mosaico; en cada píxel la
     mediana de las fechas sin nube (SCL), y si en todas hay nube, la de la primera.
     Con con_mascara=True devuelve también la máscara de tierra despejada (para ajustar el color sin que las nubes manden)."""
@@ -228,7 +242,25 @@ def leer_color(pasadas, g, progreso=None, con_mascara=False):
         mascaras.append((scl > 0) & ~np.isin(scl, NUBES) & (rgb.min(-1) > 0))
         if k == 0: claro = np.isin(scl, CLARO) & (rgb.min(-1) > 0)
     if len(pilas) == 1:
-        return (pilas[0].astype(np.float32), claro) if con_mascara else pilas[0].astype(np.float32)
+        rgb = pilas[0]
+        leidas = []
+        for p in relleno:                                            # lo que la pasada no cubre se toma de otras pasadas
+            if (rgb.min(-1) == 0).mean() < 0.002: break
+            if progreso: progreso(0.95, f"relleno con la pasada del {fecha_txt(p['fecha'])}")
+            extra = np.zeros_like(rgb); scl2 = np.zeros(rgb.shape[:2], np.uint8)
+            for e in _ordenar(p["escenas"]):
+                for i, banda in enumerate(("B04", "B03", "B02")):
+                    try: _leer_en_malla(S2 + e + banda + ".tif", g, extra[..., i], Resampling.bilinear)
+                    except Exception: pass
+                try: _leer_en_malla(S2 + e + "SCL.tif", g, scl2, Resampling.nearest)
+                except Exception: pass
+            leidas.append((extra, scl2))
+            pon = (rgb.min(-1) == 0) & (extra.min(-1) > 0) & ~np.isin(scl2, NUBES)   # primero, solo lo que está sin nube
+            rgb[pon] = extra[pon]; claro = claro | (pon & np.isin(scl2, CLARO))
+        for extra, scl2 in leidas:                                   # si aún queda hueco, mejor con nube que vacío
+            pon = (rgb.min(-1) == 0) & (extra.min(-1) > 0)
+            rgb[pon] = extra[pon]
+        return (rgb.astype(np.float32), claro) if con_mascara else rgb.astype(np.float32)
     P = np.stack(pilas).astype(np.float32); M = np.stack(mascaras)
     P[~M] = np.nan
     with np.errstate(all="ignore"):
@@ -407,7 +439,8 @@ def _norm(t):
 
 
 _ARTICULOS = {"de", "del", "la", "el", "los", "las"}
-_GENERICOS = {"pico", "loma", "cerro", "monte", "montana", "alto", "cima", "cumbre", "picacho", "mogote"}
+_GENERICOS = {"pico", "loma", "cerro", "monte", "montana", "alto", "cima", "cumbre", "picacho", "mogote",
+              "morne", "mont", "montagne", "piton", "pic", "sommet", "mon", "mòn"}          # francés y criollo haitiano
 
 
 def _clave(t):
@@ -616,7 +649,12 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     res_img = 10 if lado_km <= 40 else 20 if lado_km <= 80 else 40               # textura de hasta ~4000 px
     g10 = malla(box, res_img)
     g30 = malla(box, 30 if relieve == "cop30" else 15)
-    rgb, claro = leer_color(usadas, g10, progreso=tramo(0.25, 0.7), con_mascara=True)
+    relleno = []
+    if len(usadas) == 1 and usadas[0]["datos"] < 99.5 and pasadas:
+        u = usadas[0]                                                # otras órbitas: las que no cubren lo mismo que la elegida
+        otras = [p for p in pasadas if p is not u and p["nubes"] <= 70 and abs(p["datos"] - u["datos"]) >= 0.5]
+        relleno = sorted(otras, key=lambda p: (p["nubes"], -p["fecha"].toordinal()))[:4]
+    rgb, claro = leer_color(usadas, g10, progreso=tramo(0.25, 0.7), con_mascara=True, relleno=relleno)
     img = color_natural(rgb, gamma=gamma, saturacion=saturacion, claro=claro)
     pr(0.72, "relieve")
     dem, info = leer_dem(box, g30, fuente=relieve, ruta_drive=ruta_drive, progreso=tramo(0.72, 0.8))

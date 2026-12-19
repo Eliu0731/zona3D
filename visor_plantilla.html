@@ -500,6 +500,25 @@ function vistaInicial() {
   centro.set(0, yDe((E.zmin + E.zmax) / 2) * 0.45, 0);
   camera.position.set(Math.sin(AZ0 * RAD) * Math.cos(EL0 * RAD) * d, centro.y + Math.sin(EL0 * RAD) * d, -Math.cos(AZ0 * RAD) * Math.cos(EL0 * RAD) * d);
   controls.target.copy(centro); controls.update();
+  encuadrar();
+}
+function encuadrar() {                        // centra el bloque en el cuadro y lo ajusta a ~84 % de ancho (deja aire para el título)
+  const yb = baseY(), yt = yDe(E.zmax), esq = [];
+  for (const x of [-WK / 2, WK / 2]) for (const z of [-HK / 2, HK / 2]) for (const y of [yb, yt]) esq.push(new THREE.Vector3(x, y, z));
+  for (let it = 0; it < 5; it++) {
+    camera.updateMatrixWorld(); camera.updateProjectionMatrix();
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (const p of esq) { const q = p.clone().project(camera); x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, k = Math.max((x1 - x0) / 2 / 0.84, (y1 - y0) / 2 / 0.66);
+    const dir = camera.position.clone().sub(controls.target), dist = dir.length();
+    const der = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), arr = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    const tv = Math.tan(FOV / 2 * RAD) * dist, th = tv * camera.aspect;
+    const mov = der.multiplyScalar(cx * th).add(arr.multiplyScalar((cy + 0.1) * tv));
+    controls.target.add(mov);
+    camera.position.copy(controls.target).add(dir.multiplyScalar(Math.min(3, Math.max(0.3, k))));
+    camera.lookAt(controls.target);
+  }
+  controls.update(); cambio = true;
 }
 function azimut() { const v = camera.position.clone().sub(controls.target); return (Math.atan2(v.x, -v.z) / RAD + 360) % 360; }
 const vuelo = {t0: 0, th0: 0, el0: 0.5, R0: 50, dur: 30, grabar: false};
