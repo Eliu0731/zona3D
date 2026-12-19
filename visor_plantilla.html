@@ -147,6 +147,12 @@ function hM(x, y) {                                       // altura (m) en x (km
   const j = Math.floor(fx), i = Math.floor(fy), a = fx - j, b = fy - i, k = i * W + j;
   return (Zm[k] * (1 - a) + Zm[k + 1] * a) * (1 - b) + (Zm[k + W] * (1 - a) + Zm[k + W + 1] * a) * b;
 }
+function hTri(x, y) {                                     // altura (m) sobre los mismos triángulos de la superficie dibujada
+  const fx = Math.min(W - 1.001, Math.max(0, x / WK * (W - 1))), fy = Math.min(H - 1.001, Math.max(0, y / HK * (H - 1)));
+  const j = Math.floor(fx), i = Math.floor(fy), a = fx - j, b = fy - i, k = i * W + j;
+  const za = Zm[k], zb = Zm[k + 1], zc = Zm[k + W], zd = Zm[k + W + 1];
+  return a + b <= 1 ? za + (zb - za) * a + (zc - za) * b : zd + (zc - zd) * (1 - a) + (zb - zd) * (1 - b);
+}
 const X = x => x - WK / 2, Zc = y => y - HK / 2;
 const RIOS = (E.rios || []).map(r => Array.isArray(r) ? {p: r, m: 0} : r);
 
@@ -193,7 +199,7 @@ let tex = null;
 function pintarTextura() {
   if (!img.width) return;
   tcan.width = img.width; tcan.height = img.height; tctx.drawImage(img, 0, 0);
-  if (vis.rio && !EF.agua && RIOS.length) {
+  if (vis.rio && RIOS.length) {
     const sx = img.width / WK, sy = img.height / HK;
     tctx.lineJoin = 'round'; tctx.lineCap = 'round';
     for (const [col, an] of [['rgba(10,40,70,0.55)', 3.6], ['#8fd0ff', 1.8]]) {
@@ -321,7 +327,7 @@ void main(){
 // ======================================================================= agua corriendo (cintas sobre los ríos, en el sentido de la corriente)
 const matAgua = new THREE.ShaderMaterial({
   uniforms: {uTiempo: U.uTiempo, uVel: {value: 1.2}},
-  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
   vertexShader: `varying vec2 vUv;
 void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `uniform float uTiempo; uniform float uVel; varying vec2 vUv;
@@ -330,14 +336,14 @@ void main(){
   float s = vUv.x * 45.0 - uTiempo * uVel * 3.0;
   float n = z3_ruido(vec2(s, vUv.y * 4.0)) * 0.6 + z3_ruido(vec2(s * 2.3 + 5.0, vUv.y * 9.0)) * 0.4;
   float brillo = pow(n, 3.0);
-  vec3 col = mix(vec3(0.10, 0.34, 0.55), vec3(0.80, 0.94, 1.0), brillo);
-  float b = smoothstep(0.0, 0.3, vUv.y) * smoothstep(1.0, 0.7, vUv.y);
-  gl_FragColor = vec4(col, 0.92 * b);
+  vec3 col = mix(vec3(0.20, 0.55, 0.82), vec3(0.92, 0.98, 1.0), brillo);
+  float b = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.82, vUv.y);
+  gl_FragColor = vec4(col, b);
 }`,
 });
 let agua = null, aguaPuntos = null;
 function prepararAgua() {                     // densifica cada río, lo orienta aguas abajo y guarda los bordes en 2D
-  const paso = 0.025, esc = Math.max(1, Math.max(WK, HK) / 25), lineas = [];
+  const paso = 0.02, minimo = diag / 700, lineas = [];
   for (const r of RIOS) {
     let p = r.p.map(q => [q[0], q[1]]);
     if (p.length < 2) continue;
@@ -349,7 +355,7 @@ function prepararAgua() {                     // densifica cada río, lo orienta
     const dentro = d.filter(q => q[0] >= 0 && q[1] >= 0 && q[0] <= WK && q[1] <= HK);
     if (dentro.length < 2) continue;
     if (hM(dentro[0][0], dentro[0][1]) < hM(dentro[dentro.length - 1][0], dentro[dentro.length - 1][1])) dentro.reverse();   // aguas abajo
-    lineas.push({p: dentro, w: (r.m ? 0.05 : 0.026) * esc});
+    lineas.push({p: dentro, w: Math.max(r.m ? 0.06 : 0.035, minimo * (r.m ? 1.6 : 1))});
   }
   aguaPuntos = lineas;
   let nv = 0; for (const l of lineas) nv += l.p.length * 2;
@@ -377,7 +383,8 @@ function prepararAgua() {                     // densifica cada río, lo orienta
 function alturaAgua() {
   if (!agua) return;
   const P = agua.geometry.attributes.position.array;
-  for (let o = 0; o < P.length / 3; o++) P[3 * o + 1] = yDe(hM(P[3 * o] + WK / 2, P[3 * o + 2] + HK / 2) + 6);
+  const alza = Math.max(0.004, relieveKm * EX * 0.004);         // un poco por encima del terreno para que no lo tape
+  for (let o = 0; o < P.length / 3; o++) P[3 * o + 1] = yDe(hTri(P[3 * o] + WK / 2, P[3 * o + 2] + HK / 2)) + alza;
   agua.geometry.attributes.position.needsUpdate = true; agua.geometry.computeBoundingSphere();
 }
 
@@ -464,7 +471,6 @@ function etiquetasEfectos() {
 }
 for (const k of ['sol', 'sombra', 'niebla', 'nubes', 'curvas', 'agua', 'vuelo']) $('e_' + k).addEventListener('change', ev => {
   EF[k] = ev.target.checked;
-  if (k === 'agua') pintarTextura();
   if (k === 'vuelo') { if (EF.vuelo) empezarVuelo(); else pararVuelo(); }
   ponerEfectos();
 });

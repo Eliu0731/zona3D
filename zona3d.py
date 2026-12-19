@@ -390,6 +390,14 @@ def _norm(t):
     return " ".join("".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn").split())
 
 
+_ARTICULOS = {"de", "del", "la", "el", "los", "las"}
+
+
+def _clave(t):
+    """Nombre para comparar duplicados: sin tildes ni artículos («Pico del Yaque» = «Pico Yaque»)."""
+    return " ".join(w for w in _norm(t).replace("-", " ").split() if w not in _ARTICULOS)
+
+
 def _correcciones(items, box):
     """Aplica correcciones_nombres.json (nombres revisados por la autora): cambia el nombre y lo pone en su cima.
     Aquí solo se usan el nombre y el punto; la altura se lee del DEM (se ignora `cota`)."""
@@ -451,8 +459,8 @@ def reunir_nombres(box, trabajo, capas=("pueblos", "picos", "montanas", "rios"))
     items = _correcciones(items, box)
     fin = []                                                         # duplicados: mismo nombre y clase a < 2,5 km (ríos: se juntan sus trazos)
     for it in items:
-        k = _norm(it["nombre"])
-        dup = next((o for o in fin if o["clase"] == it["clase"] and _norm(o["nombre"]) == k and
+        k = _clave(it["nombre"])
+        dup = next((o for o in fin if o["clase"] == it["clase"] and _clave(o["nombre"]) == k and
                     (it["clase"] == "rio" or math.hypot((o["lon"] - it["lon"]) * 105, (o["lat"] - it["lat"]) * 110.6) < 2.5)), None)
         if dup:
             dup["pop"] = max(dup.get("pop", 0), it.get("pop", 0))
@@ -524,6 +532,10 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
                 r2, c2 = max(0, r - rad) + rr, max(0, c - rad) + cc
                 it["_z"] = float(dc[r2, c2]); it["_xy"] = ((c2 + 0.5) * g["res"] / 1000, (r2 + 0.5) * g["res"] / 1000)
             lst.sort(key=lambda i: -i["_z"])
+            unicos = []                                              # dos nombres en la misma cima (p. ej. GeoNames y OSM): uno solo
+            for it in lst:
+                if not any(math.hypot(it["_xy"][0] - u["_xy"][0], it["_xy"][1] - u["_xy"][1]) < 0.25 for u in unicos): unicos.append(it)
+            lst[:] = unicos
         elif cl == "pueblo": lst.sort(key=lambda i: -i.get("pop", 0))
         elif cl == "rio": lst.sort(key=lambda i: (not i.get("rio_mayor"), -sum(len(p) for p in i.get("trazos") or [])))
         for it in lst[:max_nombres.get(cl, 10)]:
