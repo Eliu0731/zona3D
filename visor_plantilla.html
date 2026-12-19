@@ -53,6 +53,9 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
 #mando .sub{margin:0 0 4px 22px;font-size:12px;color:#aab4c2}
 #mando .sub .fila{margin:2px 0}
 #mando .val{color:#f0f2f5;font-variant-numeric:tabular-nums}
+#mando .ruta{justify-content:flex-start;font-size:12.5px;line-height:1.25}
+#mando .ruta label{display:flex;align-items:center;gap:6px}
+#mando .muestra{flex:none;display:inline-block;width:20px;height:5px;background:#e3261c;border-radius:3px;box-shadow:0 0 0 1px #6b1410}
 #mando .nota{font-size:11px;color:#7d8899;margin:2px 0 0 22px}
 #abrir{position:absolute;right:3.2vmin;top:calc(3vmin + max(44px,6vmin));display:none;padding:6px 12px;border-radius:16px;border:1px solid #3a4558;
   background:rgba(13,21,34,.86);color:#d6dbe3;font:inherit;font-size:13px;cursor:pointer}
@@ -80,6 +83,14 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
     <input id="r_contraste" type="range" min="0.6" max="1.6" step="0.05" value="1">
     <div class="fila"><label><input type="checkbox" id="c_pueblo" checked> Pueblos</label><label><input type="checkbox" id="c_pico" checked> Picos</label></div>
     <div class="fila"><label><input type="checkbox" id="c_montana" checked> Montañas</label><label><input type="checkbox" id="c_rio" checked> Ríos</label></div>
+
+    <div id="b_rutas" style="display:none">
+      <div class="sec">Rutas</div>
+      <div id="l_rutas"></div>
+      <button id="b_todas">Encender todas</button>
+      <div class="fila"><span>Grosor de la línea</span><span id="v_grosor" class="val"></span></div>
+      <input id="r_grosor" type="range" min="1.5" max="9" step="0.5" value="4">
+    </div>
 
     <div class="sec">Efectos</div>
     <div class="fila"><label><input type="checkbox" id="e_sol"> Sol según la hora</label></div>
@@ -393,6 +404,94 @@ function alturaAgua() {
   agua.geometry.attributes.position.needsUpdate = true; agua.geometry.computeBoundingSphere();
 }
 
+// ======================================================================= rutas en rojo (líneas de grosor fijo en pantalla, pegadas al relieve)
+const RUTAS = (E.rutas || []).filter(r => r.p && r.p.length);
+const matRuta = new THREE.ShaderMaterial({
+  uniforms: {uRes: {value: new THREE.Vector2(1, 1)}, uAncho: {value: 4.0}, uColor: {value: new THREE.Color(0xe3261c)}},
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6,
+  vertexShader: `attribute vec3 aPrev; attribute vec3 aNext; attribute float aLado; uniform vec2 uRes; uniform float uAncho; varying float vLado;
+void main(){
+  mat4 m = projectionMatrix * modelViewMatrix;
+  vec4 c = m * vec4(position, 1.0), p = m * vec4(aPrev, 1.0), n = m * vec4(aNext, 1.0);
+  vec2 asp = vec2(uRes.x / uRes.y, 1.0);
+  vec2 d = n.xy / max(n.w, 1e-4) * asp - p.xy / max(p.w, 1e-4) * asp;
+  d = length(d) < 1e-7 ? vec2(1.0, 0.0) : normalize(d);
+  c.xy += vec2(-d.y, d.x) / asp * aLado * uAncho / uRes.y * c.w;
+  vLado = aLado; gl_Position = c;
+}`,
+  fragmentShader: `uniform vec3 uColor; varying float vLado;
+void main(){
+  float a = abs(vLado);
+  gl_FragColor = vec4(mix(uColor, uColor * 0.38, smoothstep(0.6, 0.95, a)), 1.0);
+  #include <colorspace_fragment>
+}`,
+});
+const rutas3d = [];
+function prepararRutas() {
+  const paso = Math.max(0.008, Math.min(WK / (W - 1), HK / (H - 1)));      // un punto por celda del relieve: la línea no se mete en el terreno
+  RUTAS.forEach((r, i) => {
+    const partes = [];
+    for (const p0 of r.p) {
+      const d = [[p0[0][0], p0[0][1]]];
+      for (let k = 1; k < p0.length; k++) {
+        const a = p0[k - 1], b = p0[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / paso));
+        for (let s = 1; s <= n; s++) d.push([a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n]);
+      }
+      const dentro = d.map(q => [Math.min(WK, Math.max(0, q[0])), Math.min(HK, Math.max(0, q[1]))]);
+      if (dentro.length > 1) partes.push(dentro);
+    }
+    let nv = 0; for (const p of partes) nv += p.length * 2;
+    if (!nv) return;
+    const g = new THREE.BufferGeometry(), I = [], LADO = new Float32Array(nv);
+    let o = 0;
+    for (const p of partes) {
+      for (let k = 0; k < p.length; k++) {
+        LADO[o] = 1; LADO[o + 1] = -1;
+        if (k) I.push(o - 2, o - 1, o, o, o - 1, o + 1);
+        o += 2;
+      }
+    }
+    for (const a of ['position', 'aPrev', 'aNext']) g.setAttribute(a, new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    g.setAttribute('aLado', new THREE.BufferAttribute(LADO, 1)); g.setIndex(I);
+    const m = new THREE.Mesh(g, matRuta); m.visible = false; m.renderOrder = 3; m.frustumCulled = false; scene.add(m);
+    rutas3d.push({i, nombre: r.n, malla: m, partes});
+  });
+  alturaRutas();
+}
+function alturaRutas() {
+  const alza = Math.max(0.006, relieveKm * EX * 0.006);
+  for (const R of rutas3d) {
+    const A = R.malla.geometry.attributes, P = A.position.array, Pp = A.aPrev.array, Pn = A.aNext.array;
+    let o = 0;
+    for (const p of R.partes) {
+      const xyz = p.map(q => [X(q[0]), yDe(hTri(q[0], q[1])) + alza, Zc(q[1])]);
+      for (let k = 0; k < p.length; k++) {
+        const c = xyz[k], a = xyz[Math.max(0, k - 1)], b = xyz[Math.min(p.length - 1, k + 1)];
+        for (let s = 0; s < 2; s++, o++) { P.set(c, 3 * o); Pp.set(a, 3 * o); Pn.set(b, 3 * o); }
+      }
+    }
+    A.position.needsUpdate = A.aPrev.needsUpdate = A.aNext.needsUpdate = true;
+  }
+}
+function ponerRutas() {
+  if (!rutas3d.length) return;
+  $('b_rutas').style.display = '';
+  const l = $('l_rutas');
+  for (const R of rutas3d) {
+    const f = document.createElement('div'); f.className = 'fila ruta';
+    const lb = document.createElement('label'), c = document.createElement('input'), mu = document.createElement('span'), tx = document.createElement('span');
+    c.type = 'checkbox'; c.id = 'ruta_' + R.i; mu.className = 'muestra'; tx.textContent = R.nombre;
+    c.addEventListener('change', () => { R.malla.visible = c.checked; textoTodas(); });
+    lb.append(c, mu, tx); f.append(lb); l.append(f); R.chk = c;
+  }
+  $('b_todas').addEventListener('click', () => { const encender = !rutas3d.every(R => R.malla.visible);
+    for (const R of rutas3d) { R.malla.visible = encender; R.chk.checked = encender; } textoTodas(); });
+  $('r_grosor').addEventListener('input', ev => { matRuta.uniforms.uAncho.value = parseFloat(ev.target.value); $('v_grosor').textContent = ev.target.value.replace('.', ',') + ' px'; });
+  $('v_grosor').textContent = '4 px';
+  textoTodas();
+}
+function textoTodas() { $('b_todas').textContent = rutas3d.every(R => R.malla.visible) ? 'Apagar todas' : 'Encender todas'; }
+
 // ======================================================================= relieve
 function aplicarRelieve() {
   for (let k = 0; k < W * H; k++) pos[3 * k + 1] = yDe(Zm[k]);
@@ -407,7 +506,7 @@ function aplicarRelieve() {
   }
   base.position.y = yb;
   U.uEx.value = EX;
-  alturaNubes(); alturaAgua(); ponerSol();
+  alturaNubes(); alturaAgua(); alturaRutas(); ponerSol();
   $('exv').textContent = EX.toFixed(1).replace('.', ',') + '×'; $('ex').value = EX;
   $('ext').textContent = (E.extension || '') + '  ·  ' + fmtEx();
 }
@@ -710,7 +809,7 @@ function cuadroVideo() {
 }
 
 // ======================================================================= bucle
-function tamano() { const w = cont.clientWidth, h = cont.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); cambio = true; }
+function tamano() { const w = cont.clientWidth, h = cont.clientHeight; renderer.setSize(w, h, false); matRuta.uniforms.uRes.value.set(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); cambio = true; }
 window.addEventListener('resize', tamano);
 function bucle() {
   requestAnimationFrame(bucle);
@@ -723,8 +822,8 @@ function bucle() {
 }
 img.onload = () => { pintarTextura(); };
 img.src = 'data:image/jpeg;base64,' + E.textura;
-prepararAgua(); aplicarRelieve(); etiquetasEfectos(); ponerEfectos(); tamano(); vistaInicial(); bucle();
-window.zona3d = {guardar, vistaInicial, renderer, camera, controls, scene, EF, U, matSup, nubes, matAgua, grabarVideo};
+prepararAgua(); prepararRutas(); ponerRutas(); aplicarRelieve(); etiquetasEfectos(); ponerEfectos(); tamano(); vistaInicial(); bucle();
+window.zona3d = {guardar, vistaInicial, renderer, camera, controls, scene, EF, U, matSup, nubes, matAgua, grabarVideo, rutas3d, matRuta};
 })();
 </script>
 </body>

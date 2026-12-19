@@ -12,7 +12,7 @@ Fuentes, todas públicas y sin cuenta:
   de AWS Open Data, ESA / Airbus). Lo que el MDT de 15 m no cubre se rellena con Copernicus.
 - Nombres: GeoNames (DO, HT) y OpenStreetMap (Overpass).
 """
-import base64, csv, io, json, math, os, re, zipfile
+import base64, csv, glob, io, json, math, os, re, zipfile
 from datetime import date, timedelta
 
 import numpy as np
@@ -548,9 +548,102 @@ def _fuente_b64(nombre):
     return ""
 
 
+# ------------------------------------------------------------------ rutas (KML, GPX o GeoJSON) que se encienden en rojo en el visor
+RUTAS_DIR = os.path.join(AQUI, "rutas")
+_GENERICAS_RUTA = {"", "path", "track", "line", "linea", "ruta", "trazado", "tracks", "trails", "untitled"}
+
+
+def _simplificar(xy, tol):
+    """Douglas-Peucker sobre una lista de (x, y) en unidades métricas; devuelve los índices que quedan."""
+    n = len(xy)
+    if n < 3: return list(range(n))
+    a = np.asarray(xy, float); keep = np.zeros(n, bool); keep[0] = keep[-1] = True
+    pila = [(0, n - 1)]
+    while pila:
+        i, j = pila.pop()
+        if j <= i + 1: continue
+        p, q = a[i], a[j]; d = q - p; L = math.hypot(*d)
+        seg = a[i + 1:j] - p
+        dist = np.abs(seg[:, 0] * d[1] - seg[:, 1] * d[0]) / L if L > 0 else np.hypot(seg[:, 0], seg[:, 1])
+        k = int(dist.argmax())
+        if dist[k] > tol:
+            keep[i + 1 + k] = True; pila += [(i, i + 1 + k), (i + 1 + k, j)]
+    return list(np.nonzero(keep)[0])
+
+
+def leer_rutas(fuente, nombre=None):
+    """Lee las líneas de un archivo KML, GPX o GeoJSON (ruta o bytes con `nombre`).
+    Devuelve una lista de dict(nombre, partes=[[(lon, lat), ...], ...], autor, url)."""
+    import xml.etree.ElementTree as ET
+    if isinstance(fuente, (bytes, bytearray)):
+        datos, nom = bytes(fuente), nombre or "ruta"
+    else:
+        datos, nom = open(fuente, "rb").read(), nombre or os.path.basename(fuente)
+    base = re.sub(r"\.(kml|kmz|gpx|geojson|json)$", "", os.path.basename(nom), flags=re.I)
+    ext = os.path.splitext(nom)[1].lower()
+    if ext == ".kmz":
+        with zipfile.ZipFile(io.BytesIO(datos)) as z:
+            datos = z.read(next(n for n in z.namelist() if n.lower().endswith(".kml"))); ext = ".kml"
+    rutas = []
+    if ext in (".geojson", ".json"):
+        gj = json.loads(datos.decode("utf-8"))
+        feats = gj.get("features") or [gj]
+        for f in feats:
+            geo = f.get("geometry") or {}; pr = f.get("properties") or {}
+            cs = [geo["coordinates"]] if geo.get("type") == "LineString" else geo.get("coordinates") if geo.get("type") == "MultiLineString" else []
+            partes = [[(float(c[0]), float(c[1])) for c in p] for p in cs if len(p) > 1]
+            if partes:
+                rutas.append(dict(nombre=pr.get("nombre") or pr.get("name") or base, partes=partes, autor=pr.get("autor", ""), url=pr.get("url", ""), fuente=pr.get("fuente", "")))
+        return rutas
+    raiz = ET.fromstring(datos)
+    for el in raiz.iter():                                           # sin espacios de nombres
+        if isinstance(el.tag, str) and "}" in el.tag: el.tag = el.tag.split("}", 1)[1]
+    def txt(el, tag):
+        x = el.find(tag); return (x.text or "").strip() if x is not None and x.text else ""
+    if ext == ".gpx":
+        doc = txt(raiz.find("metadata") if raiz.find("metadata") is not None else raiz, "name") or base
+        for trk in list(raiz.iter("trk")) + list(raiz.iter("rte")):
+            partes = []
+            for seg in (trk.findall("trkseg") or [trk]):
+                p = [(float(q.get("lon")), float(q.get("lat"))) for q in list(seg.iter("trkpt")) + list(seg.iter("rtept"))]
+                if len(p) > 1: partes.append(p)
+            if partes: rutas.append(dict(nombre=txt(trk, "name") or doc, partes=partes, autor="", url="", fuente=""))
+        return rutas
+    doc = raiz.find("Document")
+    doc_nom = txt(doc, "name") if doc is not None else ""
+    fuente = "Wikiloc" if "wikiloc" in doc_nom.lower() else ""
+    doc_nom = re.sub(r"\s*:\s*wikiloc\.com\s*$", "", re.sub(r"^Track\s+", "", doc_nom)).strip() or base
+    for pm in raiz.iter("Placemark"):
+        partes = []
+        for ls in pm.iter("LineString"):
+            p = [tuple(map(float, c.split(",")[:2])) for c in (txt(ls, "coordinates")).split()]
+            if len(p) > 1: partes.append(p)
+        for tr in pm.iter("Track"):                                  # gx:Track
+            p = [tuple(map(float, (c.text or "").split()[:2])) for c in tr.iter("coord")]
+            if len(p) > 1: partes.append(p)
+        if not partes: continue
+        n = txt(pm, "name")
+        rutas.append(dict(nombre=doc_nom if _norm(n) in _GENERICAS_RUTA else n, partes=partes, autor="", url="", fuente=fuente))
+    return rutas
+
+
+def rutas_incluidas(box=None):
+    """Rutas que vienen con el repositorio (carpeta rutas/); con `box`, solo las que pasan por el recuadro."""
+    salida = []
+    for f in sorted(glob.glob(os.path.join(RUTAS_DIR, "*"))):
+        if not re.search(r"\.(kml|kmz|gpx|geojson|json)$", f, re.I): continue
+        try: rs = leer_rutas(f)
+        except Exception as e:
+            _aviso(f"  aviso: no pude leer {os.path.basename(f)}: {e}"); continue
+        for r in rs:
+            if box is not None and not any(box[0] <= lo <= box[2] and box[1] <= la <= box[3] for p in r["partes"] for lo, la in p): continue
+            salida.append(r)
+    return salida
+
+
 def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
                  max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=1024, dem_cotas=None,
-                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None):
+                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None, rutas=()):
     """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
     from pyproj import Transformer
     h, w = dem.shape
@@ -604,12 +697,28 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
             xy = [(round(a, 3), round(b, 3)) for a, b in xy if -0.1 <= a <= ancho_km + 0.1 and -0.1 <= b <= alto_km + 0.1]
             if len(xy) > 1 and total < 120000:
                 rios.append(dict(p=xy, m=1 if it.get("rio_mayor") else 0)); total += len(xy)
+    # rutas: en km locales, cortadas al recuadro y simplificadas a ~la mitad de la celda del DEM
+    rutas_esc = []
+    for r in rutas or ():
+        trozos = []
+        for p in r["partes"]:
+            xy = [local(lo, la) for lo, la in p]
+            cur = []
+            for a, b in xy:
+                if -0.05 <= a <= ancho_km + 0.05 and -0.05 <= b <= alto_km + 0.05: cur.append((a, b))
+                else:
+                    if len(cur) > 1: trozos.append(cur)
+                    cur = []
+            if len(cur) > 1: trozos.append(cur)
+        trozos = [[(round(t[k][0], 4), round(t[k][1], 4)) for k in _simplificar([(a * 1000, b * 1000) for a, b in t], g["res"] * 0.4)] for t in trozos]
+        if trozos: rutas_esc.append(dict(n=r["nombre"], p=trozos))
     lon_c, lat_c = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     return dict(ancho=wv, alto=hv, lat=round(lat_c, 4), lon=round(lon_c, 4), fecha_iso=fecha_iso, ancho_km=round(ancho_km, 4), alto_km=round(alto_km, 4), zmin=zmin, zmax=zmax,
                 alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
-                etiquetas=etiquetas, rios=rios, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
+                etiquetas=etiquetas, rios=rios, rutas=rutas_esc, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
                 extension=f"{ancho_km:.0f} × {alto_km:.0f} km", autor=AUTOR,
-                pie=f"Imagen: Copernicus Sentinel-2 nivel 2A (ESA). {elevacion} Alturas de los picos tomadas del modelo de elevación. Nombres: GeoNames y OpenStreetMap.",
+                pie=f"Imagen: Copernicus Sentinel-2 nivel 2A (ESA). {elevacion} Alturas de los picos tomadas del modelo de elevación. Nombres: GeoNames y OpenStreetMap."
+                    + (" Rutas: " + ", ".join(sorted({r.get("fuente") or "archivo KML/GPX" for r in rutas})) + "." if rutas_esc else ""),
                 recuadro=[round(v, 5) for v in box])
 
 
@@ -630,9 +739,11 @@ def visor_html(escena):
 def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0, dias=90, exageracion=1.5, relieve="gem15", ruta_drive="",
             detalle=1024,
             capas=("pueblos", "picos", "montanas", "rios"), max_nombres=None, gamma=0.85, saturacion=1.0,
-            carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None):
+            carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None, rutas=None):
     """Genera el visor 3D del recuadro. `pasada`: una de buscar_pasadas (si no, la más reciente despejada).
-    `mosaico`=N combina las N pasadas menos nubladas (mediana sin nubes). Devuelve dict(html, pasadas_usadas, escena)."""
+    `mosaico`=N combina las N pasadas menos nubladas (mediana sin nubes).
+    `rutas`: lista de rutas (de leer_rutas o rutas_incluidas) o de archivos KML/GPX/GeoJSON; se encienden en rojo en el visor.
+    Devuelve dict(html, pasadas_usadas, escena)."""
     box = comprobar_recuadro(box)
     if isinstance(max_nombres, int): max_nombres = {c: max_nombres for c in ("pueblo", "pico", "montana", "rio")}
     os.makedirs(carpeta, exist_ok=True); os.makedirs(trabajo, exist_ok=True)
@@ -681,10 +792,13 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
         fs = sorted(p["fecha"] for p in usadas)
         fecha = f"MOSAICO DE {len(usadas)} PASADAS  ·  {fecha_txt(fs[0]).upper()} A {fecha_txt(fs[-1]).upper()}"
         sub = f"Mosaico sin nubes de Sentinel-2 sobre {sobre}"
+    lista_rutas = []
+    for r in rutas or ():
+        lista_rutas += leer_rutas(r) if isinstance(r, str) else [r]
     pr(0.9, "armando el visor 3D")
     esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
                        exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
-                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(),
+                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(), rutas=lista_rutas,
                        **({"max_nombres": max_nombres} if max_nombres else {}))
     slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
     f = os.path.join(carpeta, f"{slug}_3d.html")

@@ -18,14 +18,17 @@ En el panel también hay **Brillo de la imagen** y **Contraste** para ajustar la
 - **Agua corriendo en los ríos:** el agua fluye aguas abajo por los ríos de OpenStreetMap, con velocidad ajustable. Si el recuadro no trae trazos de ríos, la casilla queda apagada.
 - **Vuelo automático:** la cámara da vueltas alrededor del bloque (una vuelta en 10 a 90 s). **Grabar video de una vuelta** guarda el vuelo con títulos, nombres y créditos, en MP4 si el navegador sabe (Chrome, Edge) o en WebM.
 
-Los efectos se ven también en «Guardar JPG de esta vista». El cuadro «Ajustes» (se oculta con la ✕ o la tecla H y vuelve con «⚙ Ajustes») cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
+**Rutas en rojo:** en el panel de Colab, la sección «Rutas» lista las rutas de la carpeta `rutas/` que pasan por el recuadro y deja subir tus propios KML, KMZ, GPX o GeoJSON. Las marcadas van al 3D, y en el visor cada una tiene su casilla en «Rutas» para encenderla en rojo sobre el relieve, con «Encender todas» y el grosor de la línea. La línea sigue el terreno y se esconde detrás de las montañas. Para verlas completas, usa el lugar «Pico Duarte y sus rutas» (49 × 29 km).
+
+Los efectos y las rutas se ven también en «Guardar JPG de esta vista». El cuadro «Ajustes» (se oculta con la ✕ o la tecla H y vuelve con «⚙ Ajustes») cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
 
 ```python
 import zona3d
 box = (-71.12, 18.93, -70.88, 19.11)                 # oeste, sur, este, norte
 pasadas = zona3d.buscar_pasadas(box, dias=90)        # de la más reciente a la más vieja, con % de nubes
 r = zona3d.generar(box, titulo="Pico Duarte", antetitulo="Cordillera Central / República Dominicana",
-                   pasada=zona3d.mejor_pasada(pasadas), exageracion=1.5)
+                   pasada=zona3d.mejor_pasada(pasadas), exageracion=1.5,
+                   rutas=zona3d.rutas_incluidas(box))          # o una lista de archivos: rutas=["mi_ruta.kml"]
 r["html"]
 ```
 
@@ -44,12 +47,15 @@ Con el MDT de 15 m, lo que quede sin dato o fuera de sus celdas se rellena con C
 - **Copernicus DEM GLO-30** (ESA / Airbus), bucket público `copernicus-dem-30m`. Modelo de superficie: incluye la vegetación.
 - **Nombres:** GeoNames (RD y Haití) y OpenStreetMap (Overpass), con las correcciones de `correcciones_nombres.json`. De ahí salen solo el nombre y el punto: la altura de cada pico se lee del relieve elegido (el punto más alto a menos de 500 m), nunca de GeoNames, de OpenStreetMap ni de la `cota` escrita en las correcciones.
 
+- **Rutas al Pico Duarte** (`rutas/pico_duarte_rutas.geojson`), de Wikiloc: La Ciénaga – Pico Duarte – Sabaneta (juanfrias), Mata Grande – Pico Duarte – Ciénaga de Manabao (David Pineda) y Presa de Sabaneta – Pico Duarte – Mata Grande (Cristom). Simplificadas a unos 2,5 m.
+
 ## Archivos
 - `gem15.py` — lectura de las celdas del MDT GEM-15 (el mismo de mapas_hojas_pergamino).
 - `zona3d.py` — búsqueda de pasadas, lectura de imagen y relieve, nombres y armado del visor.
 - `panel_zona3d.py` — panel de Colab (ipywidgets + mapa ipyleaflet para dibujar el recuadro).
 - `visor_plantilla.html` — visor 3D (three.js).
 - `visor3d_three.js` — three.js r160 empaquetado (licencia MIT, © three.js authors), incluido para que el visor funcione sin internet.
+- `rutas/` — rutas que el panel ofrece cuando pasan por el recuadro (KML, KMZ, GPX o GeoJSON; basta con copiar otro archivo ahí).
 - `fuentes/` — Fira Sans (SIL Open Font License), reducida a los caracteres latinos.
 
 ## Límites

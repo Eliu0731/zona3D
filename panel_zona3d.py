@@ -9,6 +9,7 @@ import glob, html, math, os, threading, traceback
 # Lugares de ejemplo: (oeste, sur, este, norte). Se pueden cambiar a mano en el panel.
 LUGARES = [
     ("Pico Duarte", "Cordillera Central / República Dominicana", (-71.12, 18.93, -70.88, 19.11)),
+    ("Pico Duarte y sus rutas", "Cordillera Central / República Dominicana", (-71.31, 18.965, -70.845, 19.225)),
     ("Valle de Constanza", "Cordillera Central / República Dominicana", (-70.86, 18.84, -70.64, 19.00)),
     ("Jarabacoa", "Cordillera Central / República Dominicana", (-70.76, 19.05, -70.54, 19.21)),
     ("Valle Nuevo", "Cordillera Central / República Dominicana", (-70.72, 18.63, -70.50, 18.80)),
@@ -114,6 +115,7 @@ def mostrar(carpeta="salidas_zona3d"):
         if rect is not None and not bloqueo["si"]:
             rect.bounds = ((sur.value, oeste.value), (norte.value, este.value))
         pas.options = []; pas_txt.value = "<small>Pulsa «Buscar pasadas» para este recuadro.</small>"
+        if ok: poner_rutas()
 
     def poner_box(b, mover=True):
         bloqueo["si"] = True
@@ -191,6 +193,40 @@ def mostrar(carpeta="salidas_zona3d"):
     color_box = W.Accordion(children=[W.VBox([gamma, satur, W.HTML("<small>Gamma menor = más claro.</small>")])])
     color_box.set_title(0, "Color de la imagen (avanzado)"); color_box.selected_index = None
 
+    # ---------------- rutas (las del repositorio que pasan por el recuadro y las que subas)
+    caja_rutas = W.VBox()
+    subidas = {}                                                       # nombre de archivo -> lista de rutas
+    sube = W.FileUpload(accept=".kml,.kmz,.gpx,.geojson,.json", multiple=True, description="Subir KML / GPX")
+    rutas_txt = W.HTML()
+    marcas = {}
+
+    def poner_rutas():
+        box = (oeste.value, sur.value, este.value, norte.value)
+        try: inc = zona3d.rutas_incluidas(box)
+        except Exception: inc = []
+        lista = [(r, "") for r in inc] + [(r, f) for f, rs in subidas.items() for r in rs
+                                          if any(box[0] <= lo <= box[2] and box[1] <= la <= box[3] for p in r["partes"] for lo, la in p)]
+        viejas = {k: c.value for k, c in marcas.items()}
+        marcas.clear(); filas = []
+        for r, f in lista:
+            k = (r["nombre"], f)
+            c = W.Checkbox(value=viejas.get(k, True), description=r["nombre"] + (f"  ({f})" if f else ""), indent=False, layout=W.Layout(width="560px"))
+            c._ruta = r; marcas[k] = c; filas.append(c)
+        caja_rutas.children = filas
+        fuera = [f for f, rs in subidas.items() if not any(m._ruta in rs for m in marcas.values())]
+        rutas_txt.value = ("<small>Las rutas marcadas van en el 3D; ahí las enciendes en rojo desde «Rutas» en el panel de ajustes.</small>"
+                           if filas else "<small>Ninguna ruta pasa por este recuadro. Puedes subir un KML o GPX.</small>") + \
+                          (f"<br><small style='color:#c0392b'>Fuera del recuadro: {html.escape(', '.join(fuera))}</small>" if fuera else "")
+
+    def al_subir(ch):
+        v = sube.value
+        archivos = [(n, d["content"]) for n, d in v.items()] if isinstance(v, dict) else [(d["name"], d["content"]) for d in v]
+        for n, contenido in archivos:
+            try: subidas[n] = zona3d.leer_rutas(bytes(contenido), nombre=n)
+            except Exception as e: rutas_txt.value = f"<span style='color:#c0392b'>No pude leer {html.escape(n)}: {html.escape(str(e)[:150])}</span>"; continue
+        poner_rutas()
+    sube.observe(al_subir, names="value")
+
     # ---------------- generar
     b_gen = W.Button(description="Generar 3D", button_style="primary", icon="cube", layout=W.Layout(width="200px", height="38px"))
     barra = W.FloatProgress(value=0, min=0, max=1, layout=W.Layout(width="440px"))
@@ -210,7 +246,8 @@ def mostrar(carpeta="salidas_zona3d"):
                                mosaico=n_mos.value if modo.value == "mosaico" else 0, dias=dias.value, exageracion=exag.value,
                                relieve=relieve.value, detalle=detalle.value,
                                capas=[k for k, c in capas.items() if c.value], max_nombres=max_nom.value,
-                               gamma=gamma.value, saturacion=satur.value, carpeta=carpeta, progreso=_prog)
+                               gamma=gamma.value, saturacion=satur.value, carpeta=carpeta, progreso=_prog,
+                               rutas=[c._ruta for c in marcas.values() if c.value])
             barra.bar_style = "success"
             usadas = r["pasadas_usadas"]
             if usadas and not ps:                                           # se buscó dentro de generar
@@ -247,6 +284,7 @@ def mostrar(carpeta="salidas_zona3d"):
         W.HBox([caja_box, W.Box([mapa], layout=W.Layout(flex="1", min_width="380px"))] if hasattr(mapa, "center") else [caja_box, mapa]),
         W.HTML("<b>Imagen</b>"), W.HBox([dias, dias_txt]), b_buscar, pas, pas_txt, modo, n_mos,
         W.HTML("<b>Relieve y nombres</b>"), relieve, relieve_txt, detalle, exag, W.HBox(list(capas.values())), max_nom, color_box,
+        W.HTML("<b>Rutas (se encienden en rojo en el 3D)</b>"), caja_rutas, sube, rutas_txt,
         b_gen, barra, txt, salida,
     ])
     display(ui)
