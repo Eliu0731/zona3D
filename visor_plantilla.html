@@ -74,6 +74,10 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
   <div class="cuerpo">
     <div class="fila"><span>Relieve</span><span id="exv" class="val"></span></div>
     <input id="ex" type="range" min="1" max="4" step="0.1">
+    <div class="fila"><span>Brillo de la imagen</span><span id="v_brillo" class="val"></span></div>
+    <input id="r_brillo" type="range" min="0.5" max="2" step="0.05" value="1">
+    <div class="fila"><span>Contraste</span><span id="v_contraste" class="val"></span></div>
+    <input id="r_contraste" type="range" min="0.6" max="1.6" step="0.05" value="1">
     <div class="fila"><label><input type="checkbox" id="c_pueblo" checked> Pueblos</label><label><input type="checkbox" id="c_pico" checked> Picos</label></div>
     <div class="fila"><label><input type="checkbox" id="c_montana" checked> Montañas</label><label><input type="checkbox" id="c_rio" checked> Ríos</label></div>
 
@@ -218,7 +222,7 @@ function pintarTextura() {
 
 // ======================================================================= superficie (con niebla y curvas en el sombreador)
 const U = {
-  uZmin: {value: E.zmin}, uEx: {value: EX}, uTiempo: {value: 0},
+  uZmin: {value: E.zmin}, uEx: {value: EX}, uTiempo: {value: 0}, uBrillo: {value: 1}, uContraste: {value: 1},
   uCurvas: {value: 0}, uIntervalo: {value: 100}, uCurvaColor: {value: new THREE.Color(0x3b2a1a)},
   uNiebla: {value: 0}, uNieblaAlt: {value: E.zmin + relieveM * 0.3}, uNieblaGrosor: {value: relieveM * 0.12}, uNieblaColor: {value: new THREE.Color(0xdfe5ec)},
 };
@@ -245,11 +249,12 @@ matSup.onBeforeCompile = sh => {
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAltM = uZmin + transformed.y * 1000.0 / uEx;\nvXZ = transformed.xz;');
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
-uniform float uTiempo; uniform float uCurvas; uniform float uIntervalo; uniform vec3 uCurvaColor;
+uniform float uTiempo; uniform float uBrillo; uniform float uContraste; uniform float uCurvas; uniform float uIntervalo; uniform vec3 uCurvaColor;
 uniform float uNiebla; uniform float uNieblaAlt; uniform float uNieblaGrosor; uniform vec3 uNieblaColor;
 varying float vAltM; varying vec2 vXZ;
 ${RUIDO}`)
     .replace('#include <opaque_fragment>', `
+outgoingLight = max(vec3(0.0), (outgoingLight * uBrillo - 0.18) * uContraste + 0.18);
 if (uCurvas > 0.0) {
   float hc = vAltM / uIntervalo;
   float fw = max(fwidth(hc), 1e-4);
@@ -465,6 +470,7 @@ const pasoIni = pasos.find(p => relieveM / p <= 30) || 1000;
 for (const p of pasos) { const o = document.createElement('option'); o.value = p; o.textContent = p + ' m'; if (p === pasoIni) o.selected = true; $('r_curvas').appendChild(o); }
 U.uIntervalo.value = pasoIni;
 function etiquetasEfectos() {
+  $('v_brillo').textContent = Math.round($('r_brillo').value * 100) + ' %'; $('v_contraste').textContent = Math.round($('r_contraste').value * 100) + ' %';
   $('v_niebla').textContent = fmtM($('r_niebla').value); $('v_dens').textContent = Math.round($('r_dens').value * 100) + ' %';
   $('v_nubes').textContent = fmtM($('r_nubes').value); $('v_vel').textContent = parseFloat($('r_vel').value).toFixed(1).replace('.', ',') + '×';
   $('v_vuelo').textContent = $('r_vuelo').value + ' s';
@@ -475,6 +481,8 @@ for (const k of ['sol', 'sombra', 'niebla', 'nubes', 'curvas', 'agua', 'vuelo'])
   ponerEfectos();
 });
 $('e_curvas_claras').addEventListener('change', ponerEfectos);
+$('r_brillo').addEventListener('input', ev => { U.uBrillo.value = parseFloat(ev.target.value); etiquetasEfectos(); });
+$('r_contraste').addEventListener('input', ev => { U.uContraste.value = parseFloat(ev.target.value); etiquetasEfectos(); });
 $('r_hora').addEventListener('input', ev => { HORA = parseFloat(ev.target.value); ponerSol(); });
 $('r_niebla').addEventListener('input', ev => { const m = parseFloat(ev.target.value); U.uNieblaAlt.value = m; U.uNieblaGrosor.value = Math.max(40, (m - E.zmin) * 0.4); etiquetasEfectos(); });
 $('r_dens').addEventListener('input', () => { ponerEfectos(); etiquetasEfectos(); });

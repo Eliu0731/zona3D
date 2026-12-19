@@ -198,9 +198,13 @@ def texto_pasada(p):
 
 
 # ------------------------------------------------------------------ Sentinel-2: color natural
-def leer_color(pasadas, g, progreso=None):
+CLARO = (4, 5, 7)                          # SCL: vegetación, suelo desnudo, sin clasificar (sin nube, agua ni sombra)
+
+
+def leer_color(pasadas, g, progreso=None, con_mascara=False):
     """RGB (alto, ancho, 3) en reflectancia cruda. Con una pasada: esa imagen. Con varias: mosaico; en cada píxel la
-    mediana de las fechas sin nube (SCL), y si en todas hay nube, la de la primera."""
+    mediana de las fechas sin nube (SCL), y si en todas hay nube, la de la primera.
+    Con con_mascara=True devuelve también la máscara de tierra despejada (para ajustar el color sin que las nubes manden)."""
     from rasterio.enums import Resampling
     if isinstance(pasadas, dict): pasadas = [pasadas]
     pilas, mascaras = [], []
@@ -216,28 +220,40 @@ def leer_color(pasadas, g, progreso=None):
                 if (capa > 0).all(): break
             rgb[..., i] = capa
         pilas.append(rgb)
-        if len(pasadas) > 1:
-            scl = np.zeros((g["alto"], g["ancho"]), np.uint8)
-            for e in orden:
-                try: _leer_en_malla(S2 + e + "SCL.tif", g, scl, Resampling.nearest)
-                except Exception: pass
-            mascaras.append((scl > 0) & ~np.isin(scl, NUBES) & (rgb.min(-1) > 0))
-    if len(pilas) == 1: return pilas[0].astype(np.float32)
+        scl = np.zeros((g["alto"], g["ancho"]), np.uint8)
+        for e in orden:
+            try: _leer_en_malla(S2 + e + "SCL.tif", g, scl, Resampling.nearest)
+            except Exception: pass
+            if (scl > 0).all(): break
+        mascaras.append((scl > 0) & ~np.isin(scl, NUBES) & (rgb.min(-1) > 0))
+        if k == 0: claro = np.isin(scl, CLARO) & (rgb.min(-1) > 0)
+    if len(pilas) == 1:
+        return (pilas[0].astype(np.float32), claro) if con_mascara else pilas[0].astype(np.float32)
     P = np.stack(pilas).astype(np.float32); M = np.stack(mascaras)
     P[~M] = np.nan
     with np.errstate(all="ignore"):
         med = np.nanmedian(P, axis=0)
     hueco = np.isnan(med).any(-1)
     med[hueco] = pilas[0][hueco]
-    return med
+    return (med, ~hueco & (med.min(-1) > 0)) if con_mascara else med
 
 
-def color_natural(rgb, gamma=0.85, saturacion=1.0, brillo=1.0):
-    """Estira la reflectancia con los mismos límites en las tres bandas (no tiñe), gamma y saturación. uint8."""
-    v = rgb[rgb.min(-1) > 0]
+def color_natural(rgb, gamma=0.85, saturacion=1.0, brillo=1.0, claro=None, auto=True, objetivo=0.24):
+    """Estira la reflectancia con los mismos límites en las tres bandas (no tiñe), gamma y saturación. uint8.
+    Los límites salen solo de la tierra despejada (`claro`): las nubes, el agua y las sombras no oscurecen el resto.
+    Con `auto`, aclara la imagen hasta que la tierra quede con un brillo medio natural (`objetivo`, de 0 a 1)."""
+    validos = rgb.min(-1) > 0
+    base = validos & claro if claro is not None and (validos & claro).sum() > 1000 else validos
+    v = rgb[base]
     if v.size == 0: return np.zeros(rgb.shape, np.uint8)
-    lo = float(np.percentile(v, 0.3)); hi = float(np.percentile(v, 99.6))
-    img = np.clip((rgb - lo) / max(1.0, hi - lo) * brillo, 0, 1) ** gamma
+    lo = float(np.percentile(v, 0.5)); hi = float(np.percentile(v, 99.8))
+    esc = (rgb - lo) / max(1.0, hi - lo)
+    if auto:
+        med = float(np.median(np.clip(esc[base], 0, 1).mean(-1)))
+        if med > 0: brillo *= float(np.clip((objetivo ** (1 / gamma)) / med, 1.0, 2.5))
+    x = np.maximum(esc * brillo, 0)
+    x = np.where(x <= 0.75, x, 0.75 + 0.25 * (1 - np.exp(-(x - 0.75) / 0.25)))    # hombro suave: pueblos y nubes no se queman
+    img = np.clip(x, 0, 1) ** gamma
     gris = img.mean(-1, keepdims=True); img = np.clip(gris + (img - gris) * saturacion, 0, 1)
     img[rgb.min(-1) == 0] = 0.12
     return (img * 255).astype(np.uint8)
@@ -391,11 +407,14 @@ def _norm(t):
 
 
 _ARTICULOS = {"de", "del", "la", "el", "los", "las"}
+_GENERICOS = {"pico", "loma", "cerro", "monte", "montana", "alto", "cima", "cumbre", "picacho", "mogote"}
 
 
 def _clave(t):
     """Nombre para comparar duplicados: sin tildes ni artículos («Pico del Yaque» = «Pico Yaque»)."""
-    return " ".join(w for w in _norm(t).replace("-", " ").split() if w not in _ARTICULOS)
+    ws = [w for w in _norm(t).replace("-", " ").split() if w not in _ARTICULOS]
+    while len(ws) > 1 and ws[0] in _GENERICOS: ws = ws[1:]                # «Pico X», «Loma X» y «Cerro X» son la misma X
+    return " ".join(ws)
 
 
 def _correcciones(items, box):
@@ -597,8 +616,8 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     res_img = 10 if lado_km <= 40 else 20 if lado_km <= 80 else 40               # textura de hasta ~4000 px
     g10 = malla(box, res_img)
     g30 = malla(box, 30 if relieve == "cop30" else 15)
-    rgb = leer_color(usadas, g10, progreso=tramo(0.25, 0.7))
-    img = color_natural(rgb, gamma=gamma, saturacion=saturacion)
+    rgb, claro = leer_color(usadas, g10, progreso=tramo(0.25, 0.7), con_mascara=True)
+    img = color_natural(rgb, gamma=gamma, saturacion=saturacion, claro=claro)
     pr(0.72, "relieve")
     dem, info = leer_dem(box, g30, fuente=relieve, ruta_drive=ruta_drive, progreso=tramo(0.72, 0.8))
     if dem.max() <= 0: _aviso("  aviso: el recuadro no tiene relieve (¿todo mar?)")

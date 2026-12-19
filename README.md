@@ -37,7 +37,7 @@ r["html"]
 Con el MDT de 15 m, lo que quede sin dato o fuera de sus celdas se rellena con Copernicus de 30 m, y el pie del visor dice qué parte salió de cada uno. «Detalle 3D» (`detalle=`) fija cuántos puntos por lado lleva el bloque: 640, 1024 (por defecto) o 1600.
 
 ## Fuentes
-- **Sentinel-2 nivel 2A** (ESA), COG del bucket público `sentinel-cogs` (AWS Open Data). Las pasadas se listan por tesela MGRS; el % de nubes sale de la capa SCL (nube media, alta, cirros y sombra) dentro del recuadro.
+- **Sentinel-2 nivel 2A** (ESA), COG del bucket público `sentinel-cogs` (AWS Open Data). Las pasadas se listan por tesela MGRS; el % de nubes sale de la capa SCL (nube media, alta, cirros y sombra) dentro del recuadro. El color se ajusta solo con la tierra despejada (sin nubes, agua ni sombras) y se aclara hasta un brillo medio natural, con un hombro suave para que pueblos y nubes no se quemen.
 - **MDT GEM-15** de 15 m (Google Research, CC BY 4.0), bucket público `climate-and-sustainability/gem-15`. Alturas ortométricas EGM96.
 - **Copernicus DEM GLO-30** (ESA / Airbus), bucket público `copernicus-dem-30m`. Modelo de superficie: incluye la vegetación.
 - **Nombres:** GeoNames (RD y Haití) y OpenStreetMap (Overpass), con las correcciones de `correcciones_nombres.json`. De ahí salen solo el nombre y el punto: la altura de cada pico se lee del relieve elegido (el punto más alto a menos de 500 m), nunca de GeoNames, de OpenStreetMap ni de la `cota` escrita en las correcciones.
