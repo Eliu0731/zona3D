@@ -6,7 +6,17 @@ Cualquier lugar como **bloque 3D que se gira con el ratón**: la pasada de Senti
 
 **Panel en Colab** (`zona3d_colab.ipynb`, sin GPU): eliges el recuadro escribiendo sus coordenadas o dibujándolo en el mapa, buscas las pasadas con su % de nubes dentro del recuadro, eliges capas y pulsas **Generar 3D** (`panel_zona3d.py`). El resultado es un HTML autónomo (`salidas_zona3d/…_3d.html`) que abre en cualquier navegador sin internet.
 
-**En el visor:** arrastrar gira, la rueda acerca, clic derecho mueve. El cuadro «Ajustes» (se oculta con la ✕ o la tecla H y vuelve con «⚙ Ajustes») cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
+**En el visor:** arrastrar gira, la rueda acerca, clic derecho mueve.
+
+**Efectos** (cada uno con su casilla en el panel del visor; los ajustes aparecen al encenderlo):
+- **Sol según la hora:** deslizador de hora solar (5:30 a 18:30) que mueve el sol según la fecha de la imagen y la latitud del recuadro, con luz cálida al amanecer y al atardecer, y **sombras de las montañas**.
+- **Niebla en los valles:** bruma que se mueve despacio en las partes bajas, con altura («Hasta») y densidad.
+- **Mar de nubes:** tres capas de nubes que se desplazan, a la altura que elijas; las cumbres más altas asoman por encima.
+- **Curvas de nivel:** del mismo relieve del bloque, cada 5 a 1000 m (se propone un intervalo según el desnivel), con curvas maestras cada cinco; oscuras o claras.
+- **Agua corriendo en los ríos:** el agua fluye aguas abajo por los ríos de OpenStreetMap, con velocidad ajustable. Si el recuadro no trae trazos de ríos, la casilla queda apagada.
+- **Vuelo automático:** la cámara da vueltas alrededor del bloque (una vuelta en 10 a 90 s). **Grabar video de una vuelta** guarda el vuelo con títulos, nombres y créditos, en MP4 si el navegador sabe (Chrome, Edge) o en WebM.
+
+Los efectos se ven también en «Guardar JPG de esta vista». El cuadro «Ajustes» (se oculta con la ✕ o la tecla H y vuelve con «⚙ Ajustes») cambia la exageración del relieve, enciende o apaga pueblos, picos, montañas y ríos, gira solo, vuelve a la vista inicial y **guarda un JPG de la vista actual** (2,5× la resolución de la pantalla, con título, nombres, fecha y créditos).
 
 ```python
 import zona3d

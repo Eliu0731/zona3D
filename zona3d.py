@@ -490,7 +490,7 @@ def _fuente_b64(nombre):
 
 def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
                  max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=1024, dem_cotas=None,
-                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación."):
+                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None):
     """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
     from pyproj import Transformer
     h, w = dem.shape
@@ -532,12 +532,16 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
             e = dict(n=it["nombre"], c=cl, x=round(x, 4), y=round(y, 4))
             if cl == "pico": e["z"] = round(it["_z"])
             etiquetas.append(e)
-            if cl == "rio" and it.get("trazos"):
-                for p in it["trazos"]:
-                    xy = [local(lo, la) for lo, la in p]
-                    xy = [(round(a, 3), round(b, 3)) for a, b in xy if -0.1 <= a <= ancho_km + 0.1 and -0.1 <= b <= alto_km + 0.1]
-                    if len(xy) > 1: rios.append(xy)
-    return dict(ancho=wv, alto=hv, ancho_km=round(ancho_km, 4), alto_km=round(alto_km, 4), zmin=zmin, zmax=zmax,
+    # trazos de TODOS los ríos con trazo (no solo los rotulados), para dibujarlos y para el agua corriendo
+    total = 0
+    for it in por_clase.get("rio", []):
+        for p in it.get("trazos") or []:
+            xy = [local(lo, la) for lo, la in p]
+            xy = [(round(a, 3), round(b, 3)) for a, b in xy if -0.1 <= a <= ancho_km + 0.1 and -0.1 <= b <= alto_km + 0.1]
+            if len(xy) > 1 and total < 120000:
+                rios.append(dict(p=xy, m=1 if it.get("rio_mayor") else 0)); total += len(xy)
+    lon_c, lat_c = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return dict(ancho=wv, alto=hv, lat=round(lat_c, 4), lon=round(lon_c, 4), fecha_iso=fecha_iso, ancho_km=round(ancho_km, 4), alto_km=round(alto_km, 4), zmin=zmin, zmax=zmax,
                 alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
                 etiquetas=etiquetas, rios=rios, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
                 extension=f"{ancho_km:.0f} × {alto_km:.0f} km", autor=AUTOR,
@@ -611,6 +615,7 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     pr(0.9, "armando el visor 3D")
     esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
                        exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
+                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(),
                        **({"max_nombres": max_nombres} if max_nombres else {}))
     slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
     f = os.path.join(carpeta, f"{slug}_3d.html")
