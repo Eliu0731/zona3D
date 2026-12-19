@@ -627,6 +627,80 @@ def leer_rutas(fuente, nombre=None):
     return rutas
 
 
+def _muestrear(dem, g, xs, ys):
+    """Altura bilineal del `dem` (malla `g`) en coordenadas UTM; NaN fuera."""
+    h, w = dem.shape
+    c = (np.asarray(xs) - g["x0"]) / g["res"] - 0.5; r = (g["y1"] - np.asarray(ys)) / g["res"] - 0.5
+    ok = (c >= 0) & (r >= 0) & (c <= w - 1) & (r <= h - 1)
+    c0 = np.clip(np.floor(c).astype(int), 0, w - 2); r0 = np.clip(np.floor(r).astype(int), 0, h - 2)
+    a = np.clip(c - c0, 0, 1); b = np.clip(r - r0, 0, 1)
+    z = (dem[r0, c0] * (1 - a) + dem[r0, c0 + 1] * a) * (1 - b) + (dem[r0 + 1, c0] * (1 - a) + dem[r0 + 1, c0 + 1] * a) * b
+    return np.where(ok, z, np.nan)
+
+
+def perfiles_rutas(rutas, box, g, dem, relieve="gem15", ruta_drive="", progreso=None):
+    """Perfil topográfico (altura contra distancia) de cada ruta COMPLETA, con las alturas del DEM (nunca las del GPS).
+    Si una ruta sale del recuadro, se lee el mismo DEM en el recuadro de las rutas. Devuelve por ruta
+    dict(d=[km], z=[m], x=[km locales o None], y=[...], largo, zmin, zmax, sube, baja)."""
+    from pyproj import Transformer
+    if not rutas: return []
+    t = Transformer.from_crs(4326, g["epsg"], always_xy=True)
+    todas = [(lo, la) for r in rutas for p in r["partes"] for lo, la in p]
+    m = 0.0005
+    fuera = any(not (box[0] - m <= lo <= box[2] + m and box[1] - m <= la <= box[3] + m) for lo, la in todas)
+    fuentes = [(g, dem)]
+    if fuera:
+        bx = (min(a for a, _ in todas) - 0.005, min(b for _, b in todas) - 0.005, max(a for a, _ in todas) + 0.005, max(b for _, b in todas) + 0.005)
+        g2 = malla_en(bx, g["res"], g["epsg"])
+        d2, _ = leer_dem(bx, g2, fuente=relieve, ruta_drive=ruta_drive, progreso=progreso)
+        fuentes.insert(0, (g2, d2))
+    ancho_km = g["ancho"] * g["res"] / 1000; alto_km = g["alto"] * g["res"] / 1000
+    salida = []
+    for r in rutas:
+        D, Z, LX, LY = [], [], [], []
+        base = 0.0
+        for p in r["partes"]:
+            xs, ys = t.transform([q[0] for q in p], [q[1] for q in p])
+            xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+            seg = np.hypot(np.diff(xs), np.diff(ys)); acum = np.concatenate([[0], np.cumsum(seg)])
+            L = acum[-1]
+            if L <= 0: continue
+            paso = max(g["res"], L / 2000)                             # hasta ~2000 puntos por ruta
+            dd = np.linspace(0, L, int(L // paso) + 2)
+            px, py = np.interp(dd, acum, xs), np.interp(dd, acum, ys)
+            z = np.full(dd.shape, np.nan)
+            for gg, dm in fuentes:
+                falta = np.isnan(z)
+                if falta.any(): z[falta] = _muestrear(dm, gg, px[falta], py[falta])
+            lx = (px - g["x0"]) / 1000; ly = (g["y1"] - py) / 1000
+            dentro = (lx >= 0) & (ly >= 0) & (lx <= ancho_km) & (ly <= alto_km)
+            D += list(np.round((dd + base) / 1000, 3)); Z += [None if np.isnan(v) else int(round(v)) for v in z]
+            LX += [round(float(a), 3) if k else None for a, k in zip(lx, dentro)]
+            LY += [round(float(b), 3) if k else None for b, k in zip(ly, dentro)]
+            base += L
+        zz = [v for v in Z if v is not None]
+        if not zz: salida.append(None); continue
+        sube = baja = 0.0; ref = zz[0]                                  # desnivel acumulado con umbral de 5 m (quita el ruido)
+        for v in zz:
+            if v - ref >= 5: sube += v - ref; ref = v
+            elif ref - v >= 5: baja += ref - v; ref = v
+        salida.append(dict(d=D, z=Z, x=LX, y=LY, largo=round(float(base) / 1000, 2), zmin=min(zz), zmax=max(zz), sube=int(round(sube)), baja=int(round(baja))))
+    return salida
+
+
+def malla_en(box, res, epsg):
+    """Como malla(), pero en una proyección dada (para que dos mallas casen)."""
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+    lon0, lat0, lon1, lat1 = box
+    t = Transformer.from_crs(4326, epsg, always_xy=True)
+    xs, ys = t.transform([lon0, lon1, lon0, lon1, (lon0 + lon1) / 2, (lon0 + lon1) / 2], [lat0, lat0, lat1, lat1, lat0, lat1])
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    x0 = math.floor(x0 / res) * res; y1 = math.ceil(y1 / res) * res
+    w = int(math.ceil((x1 - x0) / res)); h = int(math.ceil((y1 - y0) / res))
+    return dict(epsg=epsg, transform=from_origin(x0, y1, res, res), ancho=w, alto=h, x0=x0, y1=y1, res=res)
+
+
 def rutas_incluidas(box=None):
     """Rutas que vienen con el repositorio (carpeta rutas/); con `box`, solo las que pasan por el recuadro."""
     salida = []
@@ -643,7 +717,7 @@ def rutas_incluidas(box=None):
 
 def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
                  max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=1024, dem_cotas=None,
-                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None, rutas=()):
+                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None, rutas=(), perfiles=()):
     """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
     from pyproj import Transformer
     h, w = dem.shape
@@ -711,7 +785,11 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
                     cur = []
             if len(cur) > 1: trozos.append(cur)
         trozos = [[(round(t[k][0], 4), round(t[k][1], 4)) for k in _simplificar([(a * 1000, b * 1000) for a, b in t], g["res"] * 0.4)] for t in trozos]
-        if trozos: rutas_esc.append(dict(n=r["nombre"], p=trozos))
+        if trozos:
+            e = dict(n=r["nombre"], p=trozos)
+            k = list(rutas).index(r)
+            if perfiles and k < len(perfiles) and perfiles[k]: e["perfil"] = perfiles[k]
+            rutas_esc.append(e)
     lon_c, lat_c = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     return dict(ancho=wv, alto=hv, lat=round(lat_c, 4), lon=round(lon_c, 4), fecha_iso=fecha_iso, ancho_km=round(ancho_km, 4), alto_km=round(alto_km, 4), zmin=zmin, zmax=zmax,
                 alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
@@ -795,10 +873,15 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     lista_rutas = []
     for r in rutas or ():
         lista_rutas += leer_rutas(r) if isinstance(r, str) else [r]
+    perfiles = []
+    if lista_rutas:
+        pr(0.86, "perfiles de las rutas (alturas del modelo de elevación)")
+        try: perfiles = perfiles_rutas(lista_rutas, box, g30, dem_crudo, relieve=relieve, ruta_drive=ruta_drive)
+        except Exception as e: _aviso(f"  aviso: no pude calcular los perfiles de las rutas: {e}")
     pr(0.9, "armando el visor 3D")
     esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
                        exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
-                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(), rutas=lista_rutas,
+                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(), rutas=lista_rutas, perfiles=perfiles,
                        **({"max_nombres": max_nombres} if max_nombres else {}))
     slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
     f = os.path.join(carpeta, f"{slug}_3d.html")

@@ -55,7 +55,11 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
 #mando .val{color:#f0f2f5;font-variant-numeric:tabular-nums}
 #mando .ruta{justify-content:flex-start;font-size:12.5px;line-height:1.25}
 #mando .ruta label{display:flex;align-items:center;gap:6px}
-#mando .muestra{flex:none;display:inline-block;width:20px;height:5px;background:#e3261c;border-radius:3px;box-shadow:0 0 0 1px #6b1410}
+#mando .muestra{flex:none;display:inline-block;width:20px;height:5px;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.6)}
+#perfil{position:absolute;left:3.2vmin;width:min(920px,calc(100% - 6.4vmin - 300px));height:max(130px,19vh);display:none}
+#perfil canvas{width:100%;height:100%;display:block;cursor:crosshair}
+#perfil .x{position:absolute;right:6px;top:3px;color:#96a0af;cursor:pointer;font-size:15px;padding:0 4px}
+#perfil .x:hover{color:#fff}
 #mando .nota{font-size:11px;color:#7d8899;margin:2px 0 0 22px}
 #abrir{position:absolute;right:3.2vmin;top:calc(3vmin + max(44px,6vmin));display:none;padding:6px 12px;border-radius:16px;border:1px solid #3a4558;
   background:rgba(13,21,34,.86);color:#d6dbe3;font:inherit;font-size:13px;cursor:pointer}
@@ -88,6 +92,7 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
       <div class="sec">Rutas</div>
       <div id="l_rutas"></div>
       <button id="b_todas">Encender todas</button>
+      <div class="fila"><label><input type="checkbox" id="e_perfil"> Perfil topográfico</label><select id="s_perfil"></select></div>
       <div class="fila"><span>Grosor de la línea</span><span id="v_grosor" class="val"></span></div>
       <input id="r_grosor" type="range" min="1.5" max="9" step="0.5" value="4">
     </div>
@@ -135,6 +140,7 @@ html,body{margin:0;height:100%;background:#0d1522;overflow:hidden;font-family:'F
     <button id="b_jpg">Guardar JPG de esta vista</button>
   </div>
 </div>
+<div id="perfil"><canvas id="p_can"></canvas><span class="x" id="p_cerrar" title="Ocultar el perfil">✕</span></div>
 <button id="abrir" title="Mostrar el panel (tecla H)">⚙ Ajustes</button>
 <div id="ayuda">Arrastra para girar · rueda para acercar · clic derecho para mover</div>
 <script>/*__THREE__*/</script>
@@ -426,6 +432,8 @@ void main(){
   #include <colorspace_fragment>
 }`,
 });
+const COLORES_RUTA = ['#e3261c', '#f5c518', '#9b4dca', '#2fb7ff', '#ff8a1f', '#ffffff'];   // rojo, amarillo, morado y, si hay más, otros
+const colorRuta = i => COLORES_RUTA[i % COLORES_RUTA.length];
 const rutas3d = [];
 function prepararRutas() {
   const paso = Math.max(0.008, Math.min(WK / (W - 1), HK / (H - 1)));      // un punto por celda del relieve: la línea no se mete en el terreno
@@ -453,8 +461,10 @@ function prepararRutas() {
     }
     for (const a of ['position', 'aPrev', 'aNext']) g.setAttribute(a, new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
     g.setAttribute('aLado', new THREE.BufferAttribute(LADO, 1)); g.setIndex(I);
-    const m = new THREE.Mesh(g, matRuta); m.visible = false; m.renderOrder = 3; m.frustumCulled = false; scene.add(m);
-    rutas3d.push({i, nombre: r.n, malla: m, partes});
+    const mat = matRuta.clone(); mat.uniforms.uRes = matRuta.uniforms.uRes; mat.uniforms.uAncho = matRuta.uniforms.uAncho;
+    mat.uniforms.uColor = {value: new THREE.Color(colorRuta(i))};
+    const m = new THREE.Mesh(g, mat); m.visible = false; m.renderOrder = 3; m.frustumCulled = false; scene.add(m);
+    rutas3d.push({i, nombre: r.n, malla: m, partes, color: colorRuta(i), perfil: r.perfil || null});
   });
   alturaRutas();
 }
@@ -480,8 +490,9 @@ function ponerRutas() {
   for (const R of rutas3d) {
     const f = document.createElement('div'); f.className = 'fila ruta';
     const lb = document.createElement('label'), c = document.createElement('input'), mu = document.createElement('span'), tx = document.createElement('span');
-    c.type = 'checkbox'; c.id = 'ruta_' + R.i; mu.className = 'muestra'; tx.textContent = R.nombre;
-    c.addEventListener('change', () => { R.malla.visible = c.checked; textoTodas(); });
+    c.type = 'checkbox'; c.id = 'ruta_' + R.i; mu.className = 'muestra'; mu.style.background = R.color; tx.textContent = R.nombre;
+    c.addEventListener('change', () => { R.malla.visible = c.checked; textoTodas();
+      if (c.checked && R.perfil) { $('s_perfil').value = R.i; if (PF.ver) mostrarPerfil(); } });
     lb.append(c, mu, tx); f.append(lb); l.append(f); R.chk = c;
   }
   $('b_todas').addEventListener('click', () => { const encender = !rutas3d.every(R => R.malla.visible);
@@ -489,7 +500,99 @@ function ponerRutas() {
   $('r_grosor').addEventListener('input', ev => { matRuta.uniforms.uAncho.value = parseFloat(ev.target.value); $('v_grosor').textContent = ev.target.value.replace('.', ',') + ' px'; });
   $('v_grosor').textContent = '4 px';
   textoTodas();
+  const conPerfil = rutas3d.filter(R => R.perfil);
+  if (!conPerfil.length) { $('e_perfil').disabled = true; $('e_perfil').parentElement.style.opacity = 0.4; $('s_perfil').style.display = 'none'; return; }
+  for (const R of conPerfil) { const o = document.createElement('option'); o.value = R.i; o.textContent = R.nombre; $('s_perfil').append(o); }
+  $('e_perfil').addEventListener('change', ev => { PF.ver = ev.target.checked; mostrarPerfil(); });
+  $('s_perfil').addEventListener('change', () => { if (PF.ver) mostrarPerfil(); });
+  $('p_cerrar').addEventListener('click', () => { $('e_perfil').checked = false; PF.ver = false; mostrarPerfil(); });
 }
+// ---------- barra con el perfil topográfico (alturas del modelo de elevación a lo largo de la ruta)
+const PF = {ver: false, R: null, hover: -1};
+const marcaPerfil = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshBasicMaterial({color: 0xffffff, depthTest: false}));
+marcaPerfil.visible = false; marcaPerfil.renderOrder = 10; scene.add(marcaPerfil);
+function mostrarPerfil() {
+  const R = rutas3d.find(r => String(r.i) === String($('s_perfil').value));
+  PF.R = PF.ver && R && R.perfil ? R : null; PF.hover = -1; marcaPerfil.visible = false;
+  $('perfil').style.display = PF.R ? 'block' : 'none';
+  if (PF.R && !PF.R.malla.visible) { PF.R.malla.visible = true; PF.R.chk.checked = true; textoTodas(); }
+  colocarPerfil(); pintarPerfil();
+}
+function colocarPerfil() {
+  if (!PF.R) return;
+  const pie = $('pie').getBoundingClientRect(), caja = cont.getBoundingClientRect();
+  $('perfil').style.bottom = Math.max(8, caja.bottom - pie.top + 8) + 'px';
+}
+const pasoBonito = (rango, n) => { const p = Math.pow(10, Math.floor(Math.log10(rango / n))); for (const m of [1, 2, 2.5, 5, 10]) if (rango / (m * p) <= n) return m * p; return 10 * p; };
+const fmtKm = v => (Math.round(v * 10) / 10).toFixed(v >= 100 ? 0 : 1).replace('.', ',').replace(',0', '') + ' km';
+function dibujarPerfil(g, x0, y0, w, h, k, conHover) {   // dibuja la barra completa en un 2D en (x0, y0), tamaño w × h en px de CSS, escala k
+  const R = PF.R, P = R.perfil, F = "'Fira Sans', sans-serif";
+  g.save(); g.translate(x0 * k, y0 * k); g.scale(k, k);
+  g.fillStyle = 'rgba(13,21,34,0.86)'; g.strokeStyle = '#2c3647'; g.lineWidth = 1;
+  g.beginPath(); if (g.roundRect) g.roundRect(0.5, 0.5, w - 1, h - 1, 8); else g.rect(0.5, 0.5, w - 1, h - 1); g.fill(); g.stroke();
+  if ('letterSpacing' in g) g.letterSpacing = '0px';
+  g.fillStyle = R.color; g.fillRect(14, 13, 20, 5);
+  g.font = `500 13px ${F}`; g.fillStyle = '#f0f2f5'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  g.fillText('Perfil topográfico · ' + R.nombre, 42, 20);
+  const tw = g.measureText('Perfil topográfico · ' + R.nombre).width;
+  g.font = `400 12px ${F}`; g.fillStyle = '#96a0af';
+  const datos = `${fmtKm(P.largo)}  ·  máx. ${fmtM(P.zmax)}  ·  mín. ${fmtM(P.zmin)}  ·  sube ${fmtM(P.sube)}  ·  baja ${fmtM(P.baja)}`;
+  const enUna = 42 + tw + 14 + g.measureText(datos).width < w - 30;       // si no cabe al lado del nombre, va debajo
+  g.fillText(datos, enUna ? 42 + tw + 14 : 42, enUna ? 20 : 36);
+  const L = 56, Rm = 16, T = enUna ? 32 : 46, B = 22, cw = w - L - Rm, ch = h - T - B;
+  const dmax = P.d[P.d.length - 1] || 1;
+  const pz = pasoBonito(P.zmax - P.zmin || 100, 5), z0 = Math.floor(P.zmin / pz) * pz, z1 = Math.ceil(P.zmax / pz) * pz;
+  const sx = d => L + d / dmax * cw, sy = z => T + ch - (z - z0) / (z1 - z0 || 1) * ch;
+  g.font = `400 11px ${F}`; g.lineWidth = 1;
+  for (let z = z0; z <= z1 + 1e-6; z += pz) {
+    g.strokeStyle = 'rgba(150,160,175,0.18)'; g.beginPath(); g.moveTo(L, sy(z)); g.lineTo(L + cw, sy(z)); g.stroke();
+    g.fillStyle = '#7d8899'; g.textAlign = 'right'; g.fillText(fmtM(z), L - 6, sy(z) + 4);
+  }
+  const px = pasoBonito(dmax, 8);
+  g.textAlign = 'center';
+  for (let d = 0; d <= dmax + 1e-6; d += px) { g.fillStyle = '#7d8899'; g.fillText(fmtKm(d), sx(d), T + ch + 15); }
+  // área y línea (los huecos sin dato cortan la línea)
+  const tramos = []; let cur = [];
+  P.d.forEach((d, i) => { if (P.z[i] == null) { if (cur.length) tramos.push(cur); cur = []; } else cur.push(i); }); if (cur.length) tramos.push(cur);
+  const grad = g.createLinearGradient(0, T, 0, T + ch); grad.addColorStop(0, R.color + '88'); grad.addColorStop(1, R.color + '10');
+  for (const t of tramos) {
+    g.beginPath(); g.moveTo(sx(P.d[t[0]]), T + ch); for (const i of t) g.lineTo(sx(P.d[i]), sy(P.z[i])); g.lineTo(sx(P.d[t[t.length - 1]]), T + ch); g.closePath();
+    g.fillStyle = grad; g.fill();
+    g.beginPath(); t.forEach((i, n) => n ? g.lineTo(sx(P.d[i]), sy(P.z[i])) : g.moveTo(sx(P.d[i]), sy(P.z[i]))); g.strokeStyle = R.color; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+  }
+  // punto más alto
+  const im = P.z.indexOf(P.zmax);
+  if (im >= 0) { g.fillStyle = '#f0f2f5'; g.beginPath(); g.arc(sx(P.d[im]), sy(P.zmax), 3, 0, 2 * PI); g.fill();
+    g.font = `500 11px ${F}`; g.textAlign = sx(P.d[im]) > L + cw - 60 ? 'right' : 'left'; g.fillText(fmtM(P.zmax), sx(P.d[im]) + (g.textAlign === 'right' ? -6 : 6), sy(P.zmax) + 4); }
+  if (conHover && PF.hover >= 0 && P.z[PF.hover] != null) {
+    const i = PF.hover, X0 = sx(P.d[i]), Y0 = sy(P.z[i]);
+    g.strokeStyle = 'rgba(240,242,245,0.7)'; g.lineWidth = 1; g.beginPath(); g.moveTo(X0, T); g.lineTo(X0, T + ch); g.stroke();
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(X0, Y0, 4, 0, 2 * PI); g.fill(); g.strokeStyle = R.color; g.lineWidth = 2; g.stroke();
+    const txt = `${fmtKm(P.d[i])}  ·  ${fmtM(P.z[i])}`; g.font = `500 12px ${F}`;
+    const ancho = g.measureText(txt).width + 12, bx = Math.min(L + cw - ancho, Math.max(L, X0 - ancho / 2));
+    g.fillStyle = 'rgba(13,21,34,0.92)'; g.fillRect(bx, T, ancho, 18); g.fillStyle = '#f0f2f5'; g.textAlign = 'left'; g.fillText(txt, bx + 6, T + 13);
+  }
+  g.restore();
+  return {L, cw, dmax};
+}
+function pintarPerfil() {
+  if (!PF.R) return;
+  const c = $('p_can'), r = c.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const g = c.getContext && c.getContext('2d'); if (!g) return;
+  g.clearRect(0, 0, c.width, c.height); PF.geo = dibujarPerfil(g, 0, 0, r.width, r.height, dpr, true);
+}
+$('p_can').addEventListener('mousemove', ev => {
+  if (!PF.R || !PF.geo) return;
+  const r = $('p_can').getBoundingClientRect(), P = PF.R.perfil, d = (ev.clientX - r.left - PF.geo.L) / PF.geo.cw * PF.geo.dmax;
+  let lo = 0, hi = P.d.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (P.d[m] < d) lo = m; else hi = m; }
+  PF.hover = Math.abs(P.d[lo] - d) < Math.abs(P.d[hi] - d) ? lo : hi;
+  const x = P.x[PF.hover], y = P.y[PF.hover];
+  marcaPerfil.visible = x != null && P.z[PF.hover] != null;
+  if (marcaPerfil.visible) marcaPerfil.position.set(X(x), yDe(hTri(x, y)) + Math.max(0.006, relieveKm * EX * 0.006), Zc(y));
+  pintarPerfil();
+});
+$('p_can').addEventListener('mouseleave', () => { PF.hover = -1; marcaPerfil.visible = false; pintarPerfil(); });
 function textoTodas() { $('b_todas').textContent = rutas3d.every(R => R.malla.visible) ? 'Apagar todas' : 'Encender todas'; }
 
 // ======================================================================= relieve
@@ -735,6 +838,7 @@ function dibujarCapas(g, k) {
     for (const p of el.textContent.split(' ')) { const pr = linea ? linea + ' ' + p : p; if (g.measureText(pr).width > max && linea) { g.fillText(linea, r.left * k, y); y += lh; linea = p; } else linea = pr; }
     if (linea) g.fillText(linea, r.left * k, y);
   };
+  if (PF.R && $('perfil').style.display !== 'none') { const r = $('perfil').getBoundingClientRect(); dibujarPerfil(g, r.left, r.top, r.width, r.height, k, false); }
   for (const id of ['ante', 'tit', 'sub', 'fecha']) texto($(id), 'left');
   for (const id of ['vista', 'ext', 'autor']) texto($(id), 'right');
   multi($('fuentes'));
@@ -809,12 +913,13 @@ function cuadroVideo() {
 }
 
 // ======================================================================= bucle
-function tamano() { const w = cont.clientWidth, h = cont.clientHeight; renderer.setSize(w, h, false); matRuta.uniforms.uRes.value.set(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); cambio = true; }
+function tamano() { const w = cont.clientWidth, h = cont.clientHeight; renderer.setSize(w, h, false); matRuta.uniforms.uRes.value.set(w, h); colocarPerfil(); pintarPerfil(); camera.aspect = w / h; camera.updateProjectionMatrix(); cambio = true; }
 window.addEventListener('resize', tamano);
 function bucle() {
   requestAnimationFrame(bucle);
   U.uTiempo.value = reloj.getElapsedTime();
   if (EF.vuelo) pasoVuelo(); else controls.update();
+  if (marcaPerfil.visible) marcaPerfil.scale.setScalar(camera.position.distanceTo(marcaPerfil.position) * 0.006);
   renderer.render(scene, camera);
   posNombres();
   $('vista').textContent = 'VISTA DESDE EL ' + rumbo(azimut());
