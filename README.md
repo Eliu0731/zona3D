@@ -8,6 +8,8 @@ Cualquier lugar como **bloque 3D que se gira con el ratón**: la pasada de Senti
 
 **En el visor:** arrastrar gira, la rueda acerca, clic derecho mueve.
 
+En el panel también hay **Brillo de la imagen** y **Contraste** para ajustar la imagen sin volver a generarla.
+
 **Efectos** (cada uno con su casilla en el panel del visor; los ajustes aparecen al encenderlo):
 - **Sol según la hora:** deslizador de hora solar (5:30 a 18:30) que mueve el sol según la fecha de la imagen y la latitud del recuadro, con luz cálida al amanecer y al atardecer, y **sombras de las montañas**.
 - **Niebla en los valles:** bruma que se mueve despacio en las partes bajas, con altura («Hasta») y densidad.
