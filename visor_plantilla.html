@@ -221,7 +221,7 @@ function pintarTextura() {
   if (!img.width) return;
   const kt = Math.min(1, (renderer.capabilities.maxTextureSize || 8192) / Math.max(img.width, img.height));   // la imagen cabe en la tarjeta gráfica
   tcan.width = Math.round(img.width * kt); tcan.height = Math.round(img.height * kt); tctx.drawImage(img, 0, 0, tcan.width, tcan.height);
-  if (vis.rio && RIOS.length) {
+  if (false && vis.rio && RIOS.length) {                     // los ríos ya no van pintados en la imagen: son líneas del 3D (ver rios3d)
     const sx = tcan.width / WK, sy = tcan.height / HK;
     tctx.lineJoin = 'round'; tctx.lineCap = 'round';
     for (const [col, an] of [['rgba(10,40,70,0.55)', 3.6], ['#8fd0ff', 1.8]]) {
@@ -484,6 +484,51 @@ function alturaRutas() {
     A.position.needsUpdate = A.aPrev.needsUpdate = A.aNext.needsUpdate = true;
   }
 }
+
+// ======================================================================= ríos como líneas del 3D (grosor fijo en pantalla, sobre cualquier imagen)
+const rios3d = [];
+function prepararRios() {
+  const paso = Math.max(0.008, Math.min(WK / (W - 1), HK / (H - 1)));
+  for (const mayor of [0, 1]) {
+    const partes = [];
+    for (const r of RIOS) {
+      if ((r.m ? 1 : 0) !== mayor || r.p.length < 2) continue;
+      const d = [[r.p[0][0], r.p[0][1]]];
+      for (let k = 1; k < r.p.length; k++) {
+        const a = r.p[k - 1], b = r.p[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / paso));
+        for (let s = 1; s <= n; s++) d.push([a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n]);
+      }
+      partes.push(d.map(q => [Math.min(WK, Math.max(0, q[0])), Math.min(HK, Math.max(0, q[1]))]));
+    }
+    let nv = 0; for (const p of partes) nv += p.length * 2;
+    if (!nv) continue;
+    const g = new THREE.BufferGeometry(), I = [], LADO = new Float32Array(nv);
+    let o = 0;
+    for (const p of partes) for (let k = 0; k < p.length; k++) { LADO[o] = 1; LADO[o + 1] = -1; if (k) I.push(o - 2, o - 1, o, o, o - 1, o + 1); o += 2; }
+    for (const a of ['position', 'aPrev', 'aNext']) g.setAttribute(a, new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    g.setAttribute('aLado', new THREE.BufferAttribute(LADO, 1)); g.setIndex(I);
+    const mat = matRuta.clone(); mat.uniforms.uRes = matRuta.uniforms.uRes;
+    mat.uniforms.uAncho = {value: mayor ? 2.8 : 1.8}; mat.uniforms.uColor = {value: new THREE.Color(mayor ? 0x7cc6ff : 0x9dd6ff)};
+    const m = new THREE.Mesh(g, mat); m.renderOrder = 1; m.frustumCulled = false; scene.add(m);
+    rios3d.push({malla: m, partes});
+  }
+  alturaRios();
+}
+function alturaRios() {
+  const alza = Math.max(0.004, relieveKm * EX * 0.004);
+  for (const R of rios3d) {
+    const A = R.malla.geometry.attributes, P = A.position.array, Pp = A.aPrev.array, Pn = A.aNext.array;
+    let o = 0;
+    for (const p of R.partes) {
+      const xyz = p.map(q => [X(q[0]), yDe(hTri(q[0], q[1])) + alza, Zc(q[1])]);
+      for (let k = 0; k < p.length; k++) {
+        const c = xyz[k], a = xyz[Math.max(0, k - 1)], b = xyz[Math.min(p.length - 1, k + 1)];
+        for (let s = 0; s < 2; s++, o++) { P.set(c, 3 * o); Pp.set(a, 3 * o); Pn.set(b, 3 * o); }
+      }
+    }
+    A.position.needsUpdate = A.aPrev.needsUpdate = A.aNext.needsUpdate = true;
+  }
+}
 function ponerRutas() {
   if (!rutas3d.length) return;
   $('b_rutas').style.display = '';
@@ -610,7 +655,7 @@ function aplicarRelieve() {
   }
   base.position.y = yb;
   U.uEx.value = EX;
-  alturaNubes(); alturaAgua(); alturaRutas(); ponerSol();
+  alturaNubes(); alturaAgua(); alturaRutas(); alturaRios(); ponerSol();
   $('exv').textContent = EX.toFixed(1).replace('.', ',') + '×'; $('ex').value = EX;
   $('ext').textContent = (E.extension || '') + '  ·  ' + fmtEx();
 }
@@ -806,7 +851,7 @@ controls.addEventListener('change', () => { cambio = true; });
 // ======================================================================= mando
 $('ex').addEventListener('input', ev => { EX = parseFloat(ev.target.value); aplicarRelieve(); cambio = true; });
 for (const c of ['pueblo', 'pico', 'montana', 'rio']) $('c_' + c).addEventListener('change', ev => {
-  vis[c] = ev.target.checked; if (c === 'rio') pintarTextura(); cambio = true; });
+  vis[c] = ev.target.checked; if (c === 'rio') for (const R of rios3d) R.malla.visible = vis.rio; cambio = true; });
 $('b_ini').addEventListener('click', () => { if (EF.vuelo) { $('e_vuelo').checked = false; EF.vuelo = false; pararVuelo(); ponerEfectos(); } vistaInicial(); cambio = true; });
 function panel(ver) {
   $('mando').classList.toggle('oculto', !ver); $('abrir').style.display = ver ? 'none' : 'block';
@@ -817,6 +862,7 @@ $('abrir').addEventListener('click', () => panel(true));
 window.addEventListener('keydown', ev => { if ((ev.key === 'h' || ev.key === 'H') && !ev.ctrlKey && !ev.metaKey && ev.target.tagName !== 'INPUT' && ev.target.tagName !== 'SELECT') panel($('mando').classList.contains('oculto')); });
 $('mt').addEventListener('click', () => { $('mando').classList.toggle('cerrado'); $('mf').textContent = $('mando').classList.contains('cerrado') ? '▸' : '▾'; });
 for (const c of ['pueblo', 'pico', 'montana', 'rio']) if (!E.etiquetas.some(e => e.c === c) && !(c === 'rio' && RIOS.length)) $('c_' + c).parentElement.style.opacity = 0.4;
+if (!RIOS.length && E.etiquetas.some(e => e.c === 'rio')) $('c_rio').parentElement.title = 'OpenStreetMap no dio los trazos de los ríos: solo salen sus nombres.';
 if (!RIOS.length) { $('e_agua').disabled = true; $('e_agua').parentElement.style.opacity = 0.4; $('n_agua').textContent = 'Este recuadro no trae trazos de ríos de OpenStreetMap.'; }
 
 // ======================================================================= textos e imagen compuesta (JPG y video)
@@ -928,8 +974,8 @@ function bucle() {
 }
 img.onload = () => { pintarTextura(); };
 img.src = 'data:image/jpeg;base64,' + E.textura;
-prepararAgua(); prepararRutas(); ponerRutas(); aplicarRelieve(); etiquetasEfectos(); ponerEfectos(); tamano(); vistaInicial(); bucle();
-window.zona3d = {guardar, vistaInicial, renderer, camera, controls, scene, EF, U, matSup, nubes, matAgua, grabarVideo, rutas3d, matRuta};
+prepararAgua(); prepararRutas(); prepararRios(); ponerRutas(); aplicarRelieve(); etiquetasEfectos(); ponerEfectos(); tamano(); vistaInicial(); bucle();
+window.zona3d = {guardar, vistaInicial, renderer, camera, controls, scene, EF, U, matSup, nubes, matAgua, grabarVideo, rutas3d, matRuta, rios3d};
 })();
 </script>
 </body>

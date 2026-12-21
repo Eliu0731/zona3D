@@ -286,6 +286,9 @@ def mostrar(carpeta="salidas_zona3d"):
             with salida:
                 _ver(r["html"], carpeta, colab)
                 nombres = r["escena"]["etiquetas"]
+                if capas["rios"].value and not r["escena"].get("rios"):
+                    display(HTML("<small style='color:#c0392b'>OpenStreetMap no dio los trazos de los ríos (no respondió o no hay ríos con nombre aquí), "
+                                 "así que salen solo sus nombres. Pulsa otra vez «Generar 3D» para intentarlo de nuevo.</small>"))
                 if [k for k, c in capas.items() if c.value] and not nombres:
                     display(HTML("<small>No encontré nombres en este recuadro (o GeoNames y OpenStreetMap no respondieron).</small>"))
                 b_html = W.Button(description="Descargar el visor (HTML)", icon="download", layout=W.Layout(width="260px"))

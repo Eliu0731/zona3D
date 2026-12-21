@@ -416,22 +416,38 @@ def _geonames(trabajo, paises=("DO", "HT")):
     return filas
 
 
-def _osm(box, cache):
-    if os.path.exists(cache): return json.load(open(cache, encoding="utf-8"))
-    import httpx
-    bb = f"{box[1]:.5f},{box[0]:.5f},{box[3]:.5f},{box[2]:.5f}"
-    q = ('[out:json][timeout:120];(node["place"~"^(city|town|village|hamlet)$"]["name"](%s);'
-         'node["natural"~"^(peak|volcano|hill)$"]["name"](%s);'
-         'way["natural"~"^(ridge|mountain_range|valley)$"]["name"](%s);relation["natural"="mountain_range"]["name"](%s);'
-         'way["waterway"~"^(river|stream)$"]["name"](%s););out geom tags;' % ((bb,) * 5))
-    for url in OVERPASS:
-        try:
-            r = httpx.post(url, data={"data": q}, timeout=180, headers={"User-Agent": "zona3d/1.0"}); r.raise_for_status(); d = r.json()
-            if "elements" in d:
-                json.dump(d, open(cache, "w", encoding="utf-8")); return d
-        except Exception as e: _aviso(f"  (Overpass {url.split('/')[2]}: {type(e).__name__})")
-    _aviso("  sin OpenStreetMap: solo nombres de GeoNames, sin trazos de ríos"); return {"elements": []}
+def _overpass(q, nombre):
+    """Una consulta a Overpass, probando los espejos y dos rondas; None si ninguno la completó."""
+    import httpx, time
+    for ronda in range(2):
+        for url in OVERPASS:
+            try:
+                r = httpx.post(url, data={"data": q}, timeout=200, headers={"User-Agent": "zona3d/1.0"}); r.raise_for_status(); d = r.json()
+                nota = str(d.get("remark", ""))
+                if "elements" in d and not re.search(r"error|timeout|out of memory", nota, re.I): return d
+                _aviso(f"  (Overpass {url.split('/')[2]}, {nombre}: respuesta incompleta)")
+            except Exception as e: _aviso(f"  (Overpass {url.split('/')[2]}, {nombre}: {type(e).__name__})")
+        time.sleep(5)
+    return None
 
+
+def _osm(box, cache):
+    """Lugares, picos, sierras y ríos (con su trazo) de OpenStreetMap. Los ríos van en una consulta aparte para que,
+    si esa falla, no se pierda el resto; solo se guarda en caché una respuesta completa."""
+    if os.path.exists(cache):
+        d = json.load(open(cache, encoding="utf-8"))
+        if d.get("_completo"): return d
+    bb = f"{box[1]:.5f},{box[0]:.5f},{box[3]:.5f},{box[2]:.5f}"
+    q1 = ('[out:json][timeout:150];(node["place"~"^(city|town|village|hamlet)$"]["name"](%s);'
+          'node["natural"~"^(peak|volcano|hill)$"]["name"](%s);'
+          'way["natural"~"^(ridge|mountain_range|valley)$"]["name"](%s);relation["natural"="mountain_range"]["name"](%s););out geom tags;' % ((bb,) * 4))
+    q2 = '[out:json][timeout:180];way["waterway"~"^(river|stream)$"]["name"](%s);out geom tags;' % bb
+    d1, d2 = _overpass(q1, "lugares"), _overpass(q2, "ríos")
+    d = {"elements": (d1 or {}).get("elements", []) + (d2 or {}).get("elements", []), "_completo": bool(d1 and d2), "_rios": d2 is not None}
+    if d["_completo"]: json.dump(d, open(cache, "w", encoding="utf-8"))
+    if d2 is None: _aviso("  OpenStreetMap no dio los trazos de los ríos: salen solo los nombres de GeoNames")
+    if d1 is None: _aviso("  OpenStreetMap no dio lugares ni picos: solo GeoNames")
+    return d
 
 def _norm(t):
     import unicodedata
