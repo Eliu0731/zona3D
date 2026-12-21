@@ -146,6 +146,14 @@ def mostrar(carpeta="salidas_zona3d"):
     lugar.observe(lambda ch: None if bloqueo["si"] else al_lugar(), names="value")
 
     # ---------------- imagen
+    fuente = W.Dropdown(options=[("Sentinel-2 · eliges la pasada y la fecha (10 m)", "sentinel2"),
+                                 ("Esri World Imagery · alta resolución, sin nubes", "esri"),
+                                 ("Otra fuente de teselas (URL XYZ)", "xyz")], value="sentinel2", description="Fuente", style=est, layout=W.Layout(width="560px"))
+    url_xyz = W.Text(description="URL de teselas", placeholder="https://…/{z}/{x}/{y}.jpg", style=est, layout=W.Layout(width="560px"))
+    cred_xyz = W.Text(description="Crédito", placeholder="p. ej. Ortofoto 2023 de …", style=est, layout=W.Layout(width="560px"))
+    res_tes = W.Dropdown(options=[("automática (según el tamaño del recuadro)", 0), ("2,5 m por píxel", 2.5), ("5 m por píxel", 5), ("10 m por píxel", 10)],
+                         value=0, description="Resolución", style=est, layout=lay)
+    fuente_txt = W.HTML()
     dias = W.IntSlider(value=90, min=15, max=365, step=15, description="Buscar atrás", style=est, layout=lay, readout_format="d")
     dias_txt = W.HTML("<small>días</small>")
     b_buscar = W.Button(description="Buscar pasadas", icon="search", layout=W.Layout(width="200px"))
@@ -154,6 +162,19 @@ def mostrar(carpeta="salidas_zona3d"):
     modo = W.ToggleButtons(options=[("Una pasada", "una"), ("Mosaico sin nubes", "mosaico")], value="una", description="Imagen", style=est)
     n_mos = W.IntSlider(value=4, min=2, max=8, description="Pasadas a unir", style=est, layout=lay)
     estado_busqueda = {"pasadas": None}
+    caja_s2 = W.VBox()
+    caja_tes = W.VBox()
+
+    def al_fuente(_=None):
+        s2 = fuente.value == "sentinel2"
+        caja_s2.layout.display = "" if s2 else "none"
+        caja_tes.layout.display = "none" if s2 else ""
+        url_xyz.layout.display = cred_xyz.layout.display = "" if fuente.value == "xyz" else "none"
+        fuente_txt.value = ("" if s2 else
+            "<small>Esri World Imagery es un mosaico de imágenes de alta resolución de varias fechas, casi siempre sin nubes; "
+            "el crédito va en el pie del visor. Bing y Google no dejan bajar sus teselas sin una clave de su servicio: "
+            "si tienes una URL con permiso (o una ortofoto propia), ponla en «Otra fuente de teselas».</small>")
+    fuente.observe(al_fuente, names="value")
 
     def buscar(_=None):
         b_buscar.disabled = True; pas.options = []; barra.value = 0; barra.bar_style = "info"
@@ -247,10 +268,15 @@ def mostrar(carpeta="salidas_zona3d"):
                                relieve=relieve.value, detalle=detalle.value,
                                capas=[k for k, c in capas.items() if c.value], max_nombres=max_nom.value,
                                gamma=gamma.value, saturacion=satur.value, carpeta=carpeta, progreso=_prog,
-                               rutas=[c._ruta for c in marcas.values() if c.value])
+                               rutas=[c._ruta for c in marcas.values() if c.value],
+                               imagen=fuente.value, url_imagen=url_xyz.value, credito_imagen=cred_xyz.value, res_imagen=res_tes.value or None)
             barra.bar_style = "success"
             usadas = r["pasadas_usadas"]
-            if usadas and not ps:                                           # se buscó dentro de generar
+            if r.get("imagen"):
+                im = r["imagen"]
+                pas_txt.value = (f"<small>Imagen de teselas a {im['res_z']:.1f} m por píxel ({im['teselas']} teselas"
+                                 + (f", faltaron {im['faltan']}" if im["faltan"] else "") + ").</small>")
+            elif usadas and not ps:                                           # se buscó dentro de generar
                 pas_txt.value = "<small>Usé " + html.escape(zona3d.texto_pasada(usadas[0])) + "</small>"
             n = os.path.basename(r["html"])
             rinfo = r.get("relieve") or {}
@@ -277,12 +303,15 @@ def mostrar(carpeta="salidas_zona3d"):
             b_gen.disabled = False
     b_gen.on_click(generar)
 
+    caja_s2.children = [W.HBox([dias, dias_txt]), b_buscar, pas, modo, n_mos]
+    caja_tes.children = [url_xyz, cred_xyz, res_tes]
+    al_fuente()
     al_lugar()
     caja_box = W.VBox([lugar, W.HBox([oeste, este]), W.HBox([sur, norte]), tam, ayuda_box, titulo, ante])
     ui = W.VBox([
         W.HTML("<h3 style='margin:4px 0'>Zona 3D · Sentinel-2 sobre el relieve (MDT 15 m o Copernicus 30 m)</h3>"),
         W.HBox([caja_box, W.Box([mapa], layout=W.Layout(flex="1", min_width="380px"))] if hasattr(mapa, "center") else [caja_box, mapa]),
-        W.HTML("<b>Imagen</b>"), W.HBox([dias, dias_txt]), b_buscar, pas, pas_txt, modo, n_mos,
+        W.HTML("<b>Imagen</b>"), fuente, fuente_txt, caja_s2, caja_tes, pas_txt,
         W.HTML("<b>Relieve y nombres</b>"), relieve, relieve_txt, detalle, exag, W.HBox(list(capas.values())), max_nom, color_box,
         W.HTML("<b>Rutas (se encienden en rojo en el 3D)</b>"), caja_rutas, sube, rutas_txt,
         b_gen, barra, txt, salida,

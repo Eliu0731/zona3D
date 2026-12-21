@@ -219,14 +219,15 @@ const tcan = document.createElement('canvas'), tctx = tcan.getContext('2d');
 let tex = null;
 function pintarTextura() {
   if (!img.width) return;
-  tcan.width = img.width; tcan.height = img.height; tctx.drawImage(img, 0, 0);
+  const kt = Math.min(1, (renderer.capabilities.maxTextureSize || 8192) / Math.max(img.width, img.height));   // la imagen cabe en la tarjeta gráfica
+  tcan.width = Math.round(img.width * kt); tcan.height = Math.round(img.height * kt); tctx.drawImage(img, 0, 0, tcan.width, tcan.height);
   if (vis.rio && RIOS.length) {
-    const sx = img.width / WK, sy = img.height / HK;
+    const sx = tcan.width / WK, sy = tcan.height / HK;
     tctx.lineJoin = 'round'; tctx.lineCap = 'round';
     for (const [col, an] of [['rgba(10,40,70,0.55)', 3.6], ['#8fd0ff', 1.8]]) {
       tctx.strokeStyle = col;
       for (const r of RIOS) {
-        tctx.lineWidth = an * (r.m ? 1.4 : 1) * Math.max(1, img.width / 2400);
+        tctx.lineWidth = an * (r.m ? 1.4 : 1) * Math.max(1, tcan.width / 2400);
         tctx.beginPath(); r.p.forEach((q, k) => k ? tctx.lineTo(q[0] * sx, q[1] * sy) : tctx.moveTo(q[0] * sx, q[1] * sy)); tctx.stroke();
       }
     }

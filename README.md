@@ -32,6 +32,13 @@ r = zona3d.generar(box, titulo="Pico Duarte", antetitulo="Cordillera Central / R
 r["html"]
 ```
 
+**Fuente de la imagen** (en el panel, «Fuente»; en Python, `imagen=`):
+- `sentinel2` (por defecto): eliges la pasada y su fecha, a 10 m.
+- `esri`: **Esri World Imagery**, mosaico de alta resolución de varias fechas, casi siempre sin nubes. Se bajan sus teselas al nivel que llega a la resolución pedida («Resolución»: automática, 2,5, 5 o 10 m por píxel; la automática deja la imagen en unos 6000 píxeles por lado) y se pasan a la malla del bloque. El pie del visor dice «Imagen: Esri World Imagery (Esri, Maxar, Earthstar Geographics y la comunidad de usuarios de SIG)».
+- `xyz`: otra fuente de teselas con permiso de uso (una ortofoto propia o un servicio con tu clave): `url_imagen="https://…/{z}/{x}/{y}.jpg"` y `credito_imagen="…"`, que va al pie.
+
+Bing y Google no dejan bajar sus teselas sin una clave de su servicio, por eso no vienen como opción fija.
+
 `mosaico=4` une las cuatro pasadas menos nubladas (mediana sin nubes por píxel), útil en la Cordillera Central.
 
 **Relieve** (en el panel, «Relieve»; en Python, `relieve=`):

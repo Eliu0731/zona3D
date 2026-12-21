@@ -535,6 +535,75 @@ def _b64(a):
     return base64.b64encode(a).decode("ascii")
 
 
+# ------------------------------------------------------------------ imagen de alta resolución de un servicio de teselas (Esri u otro XYZ)
+IMAGENES = {
+    "esri": dict(nombre="Esri World Imagery",
+                 url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                 credito="Imagen: Esri World Imagery (Esri, Maxar, Earthstar Geographics y la comunidad de usuarios de SIG), mosaico de varias fechas.",
+                 zmax=18),
+}
+
+
+def _res_merc(z, lat):
+    return 156543.03392804097 * math.cos(math.radians(lat)) / 2 ** z
+
+
+def leer_teselas(box, res, url, zmax=18, progreso=None, hilos=16):
+    """Une las teselas XYZ (Web Mercator, 256 px) que cubren el recuadro al nivel cuya resolución llega a `res` (m)
+    y las pasa a la malla UTM del recuadro. Devuelve (rgb uint8, g, info{z, teselas, faltan})."""
+    import httpx
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    from rasterio.transform import from_origin
+    from rasterio.warp import reproject, Resampling
+    pr = progreso or (lambda f, t: None)
+    lat = (box[1] + box[3]) / 2
+    z = next((z for z in range(1, zmax + 1) if _res_merc(z, lat) <= res * 1.3), zmax)
+    n = 2 ** z
+    def tx(lon): return (lon + 180) / 360 * n
+    def ty(la):
+        r = math.radians(la); return (1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * n
+    x0, x1 = int(math.floor(tx(box[0]))), int(math.floor(tx(box[2])))
+    y0, y1 = int(math.floor(ty(box[3]))), int(math.floor(ty(box[1])))
+    cols, filas = x1 - x0 + 1, y1 - y0 + 1
+    if cols * filas > 6000: raise RuntimeError(f"Demasiadas teselas ({cols * filas}); baja la resolución de la imagen")
+    mosaico = np.zeros((filas * 256, cols * 256, 3), np.uint8)
+    ok = np.zeros((filas, cols), bool)
+    trabajos = [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+    hechos = [0]
+    cli = httpx.Client(timeout=30, headers={"User-Agent": "zona3d/1.0"}, follow_redirects=True)
+    def una(xy):
+        x, y = xy
+        u = url.replace("{z}", str(z)).replace("{x}", str(x)).replace("{y}", str(y))
+        for intento in range(3):
+            try:
+                r = cli.get(u)
+                if r.status_code == 404: break
+                r.raise_for_status()
+                im = np.asarray(Image.open(io.BytesIO(r.content)).convert("RGB").resize((256, 256)))
+                mosaico[(y - y0) * 256:(y - y0 + 1) * 256, (x - x0) * 256:(x - x0 + 1) * 256] = im
+                ok[y - y0, x - x0] = True
+                break
+            except Exception:
+                if intento == 2: break
+        hechos[0] += 1
+        if hechos[0] % 25 == 0: pr(hechos[0] / len(trabajos), f"imagen: {hechos[0]} de {len(trabajos)} teselas")
+    try:
+        with ThreadPoolExecutor(hilos) as ex: list(ex.map(una, trabajos))
+    finally:
+        cli.close()
+    if not ok.any(): raise RuntimeError("El servicio de imagen no devolvió ninguna tesela")
+    R = 6378137.0; tam = 2 * math.pi * R / n
+    src_t = from_origin(-math.pi * R + x0 * tam, math.pi * R - y0 * tam, tam / 256, tam / 256)
+    g = malla(box, res)
+    out = np.zeros((3, g["alto"], g["ancho"]), np.uint8)
+    for b in range(3):
+        reproject(mosaico[:, :, b], out[b], src_transform=src_t, src_crs="EPSG:3857", dst_transform=g["transform"],
+                  dst_crs=f"EPSG:{g['epsg']}", resampling=Resampling.lanczos)
+    pr(1, "imagen lista")
+    return np.moveaxis(out, 0, -1), g, dict(z=z, teselas=len(trabajos), faltan=int((~ok).sum()), res_z=_res_merc(z, lat))
+
+
 def _jpeg_b64(img, calidad=90):
     from PIL import Image
     b = io.BytesIO(); Image.fromarray(img).save(b, "JPEG", quality=calidad, optimize=True)
@@ -717,7 +786,7 @@ def rutas_incluidas(box=None):
 
 def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitulo="", fecha="", exageracion=1.5,
                  max_nombres=dict(pueblo=12, pico=8, montana=6, rio=10), paso_max=1024, dem_cotas=None,
-                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None, rutas=(), perfiles=()):
+                 elevacion="Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación.", fecha_iso=None, rutas=(), perfiles=(), credito_imagen="Imagen: Copernicus Sentinel-2 nivel 2A (ESA)."):
     """Datos para el visor (dict JSON-able): alturas cuantizadas, textura JPEG, nombres en km locales y textos."""
     from pyproj import Transformer
     h, w = dem.shape
@@ -795,9 +864,72 @@ def armar_escena(dem, img, g, box, nombres=(), titulo="", antetitulo="", subtitu
                 alturas=_b64(q.tobytes()), textura=_jpeg_b64(img), exageracion=float(exageracion),
                 etiquetas=etiquetas, rios=rios, rutas=rutas_esc, titulo=titulo, antetitulo=antetitulo, subtitulo=subtitulo, fecha=fecha,
                 extension=f"{ancho_km:.0f} × {alto_km:.0f} km", autor=AUTOR,
-                pie=f"Imagen: Copernicus Sentinel-2 nivel 2A (ESA). {elevacion} Alturas de los picos tomadas del modelo de elevación. Nombres: GeoNames y OpenStreetMap."
+                pie=f"{credito_imagen} {elevacion} Alturas de los picos tomadas del modelo de elevación. Nombres: GeoNames y OpenStreetMap."
                     + (" Rutas: " + ", ".join(sorted({r.get("fuente") or "archivo KML/GPX" for r in rutas})) + "." if rutas_esc else ""),
                 recuadro=[round(v, 5) for v in box])
+
+
+def _completar(box, img, g30, titulo, antetitulo, exageracion, relieve, ruta_drive, detalle, capas, max_nombres,
+               carpeta, trabajo, pr, tramo, rutas, sub, fecha, fecha_iso, credito):
+    """Relieve, nombres, rutas y visor: lo común a todas las fuentes de imagen."""
+    pr(0.72, "relieve")
+    dem, info = leer_dem(box, g30, fuente=relieve, ruta_drive=ruta_drive, progreso=tramo(0.72, 0.8))
+    if dem.max() <= 0: _aviso("  aviso: el recuadro no tiene relieve (¿todo mar?)")
+    from scipy.ndimage import gaussian_filter
+    dem_crudo = dem; dem = gaussian_filter(dem, 0.6)                  # la forma va suavizada; las cotas, del DEM tal cual
+    pr(0.8, "nombres (GeoNames y OpenStreetMap)")
+    nombres = reunir_nombres(box, trabajo, capas) if capas else []
+    quince = info["fuente"] in ("gem15", "drive")
+    if quince and info["pct_15m"] >= 99.5:
+        sobre = "el modelo del terreno de 15 m (GEM-15)"
+        elev = "Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0), terreno sin vegetación."
+    elif quince:
+        sobre = "el modelo del terreno de 15 m (GEM-15) y Copernicus (30 m)"
+        elev = (f"Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0) en el {info['pct_15m']:.0f} % del recuadro; "
+                "el resto, Copernicus DEM GLO-30 (ESA / Airbus).")
+    else:
+        sobre = "el modelo de elevación Copernicus (30 m)"
+        elev = "Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación."
+    lista_rutas = []
+    for r in rutas or ():
+        lista_rutas += leer_rutas(r) if isinstance(r, str) else [r]
+    perfiles = []
+    if lista_rutas:
+        pr(0.86, "perfiles de las rutas (alturas del modelo de elevación)")
+        try: perfiles = perfiles_rutas(lista_rutas, box, g30, dem_crudo, relieve=relieve, ruta_drive=ruta_drive)
+        except Exception as e: _aviso(f"  aviso: no pude calcular los perfiles de las rutas: {e}")
+    pr(0.9, "armando el visor 3D")
+    esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub(sobre), fecha=fecha,
+                       exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
+                       fecha_iso=fecha_iso, rutas=lista_rutas, perfiles=perfiles, credito_imagen=credito,
+                       **({"max_nombres": max_nombres} if max_nombres else {}))
+    slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
+    f = os.path.join(carpeta, f"{slug}_3d.html")
+    open(f, "w", encoding="utf-8").write(visor_html(esc))
+    pr(1, "listo")
+    return f, esc, info
+
+
+def _generar_teselas(box, lado_km, titulo, antetitulo, exageracion, relieve, ruta_drive, detalle, capas, max_nombres,
+                     carpeta, trabajo, pr, tramo, rutas, imagen, url_imagen, credito_imagen, res_imagen):
+    """generar() con una imagen de un servicio de teselas (Esri World Imagery u otro XYZ) en lugar de Sentinel-2."""
+    if imagen in IMAGENES:
+        fu = IMAGENES[imagen]; url, nombre, credito, zmax = fu["url"], fu["nombre"], fu["credito"], fu["zmax"]
+    else:
+        if not url_imagen or "{z}" not in url_imagen: raise ValueError("Falta la URL de teselas con {z}, {x} y {y}")
+        url, nombre, zmax = url_imagen.strip(), "imagen de teselas", 19
+        credito = "Imagen: " + (credito_imagen.strip().rstrip(".") if credito_imagen.strip() else "servicio de teselas indicado por el autor") + "."
+    res = float(res_imagen) if res_imagen else max(2.5, round(lado_km * 1000 / 6000, 1))   # textura de hasta ~6000 px
+    pr(0.02, f"imagen: {nombre}")
+    img, gi, inf = leer_teselas(box, res, url, zmax=zmax, progreso=tramo(0.02, 0.7))
+    if inf["faltan"]: _aviso(f"  aviso: faltaron {inf['faltan']} de {inf['teselas']} teselas de la imagen")
+    g30 = malla(box, 30 if relieve == "cop30" else 15)
+    corto = nombre if imagen in IMAGENES else (credito_imagen.strip() or "imagen de teselas")
+    f, esc, info = _completar(box, img, g30, titulo, antetitulo, exageracion, relieve, ruta_drive, detalle, capas, max_nombres,
+                              carpeta, trabajo, pr, tramo, rutas,
+                              lambda sobre: f"Imagen de alta resolución ({corto}, " + f"{inf['res_z']:.1f}".replace(".", ",") + f" m por píxel) sobre {sobre}",
+                              corto.upper() + ("  ·  MOSAICO DE VARIAS FECHAS" if imagen in IMAGENES else ""), date.today().isoformat(), credito)
+    return dict(html=f, pasadas_usadas=[], escena=esc, relieve=info, imagen=dict(fuente=imagen, **inf))
 
 
 def visor_html(escena):
@@ -817,8 +949,11 @@ def visor_html(escena):
 def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0, dias=90, exageracion=1.5, relieve="gem15", ruta_drive="",
             detalle=1024,
             capas=("pueblos", "picos", "montanas", "rios"), max_nombres=None, gamma=0.85, saturacion=1.0,
-            carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None, rutas=None):
-    """Genera el visor 3D del recuadro. `pasada`: una de buscar_pasadas (si no, la más reciente despejada).
+            carpeta="salidas_zona3d", trabajo="trabajo_zona3d", progreso=None, rutas=None,
+            imagen="sentinel2", url_imagen="", credito_imagen="", res_imagen=None):
+    """Genera el visor 3D del recuadro.
+    `imagen`: "sentinel2" (por defecto), "esri" (Esri World Imagery, alta resolución sin nubes) o "xyz" (otro servicio de
+    teselas: `url_imagen` con {z}/{x}/{y} y `credito_imagen`). `res_imagen`: metros por píxel de esa imagen (si no, automático). `pasada`: una de buscar_pasadas (si no, la más reciente despejada).
     `mosaico`=N combina las N pasadas menos nubladas (mediana sin nubes).
     `rutas`: lista de rutas (de leer_rutas o rutas_incluidas) o de archivos KML/GPX/GeoJSON; se encienden en rojo en el visor.
     Devuelve dict(html, pasadas_usadas, escena)."""
@@ -827,6 +962,10 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     os.makedirs(carpeta, exist_ok=True); os.makedirs(trabajo, exist_ok=True)
     pr = progreso or (lambda f, t: _aviso(f"[{f * 100:3.0f} %] {t}"))
     tramo = lambda a, b: (lambda f, t: pr(a + (b - a) * f, t))
+    lado_km = max((box[2] - box[0]) * 111.32 * math.cos(math.radians(box[1])), (box[3] - box[1]) * 110.57)
+    if imagen != "sentinel2":
+        return _generar_teselas(box, lado_km, titulo, antetitulo, exageracion, relieve, ruta_drive, detalle, capas, max_nombres,
+                                carpeta, trabajo, pr, tramo, rutas, imagen, url_imagen, credito_imagen, res_imagen)
     if pasada is None:
         pasadas = pasadas or buscar_pasadas(box, dias=dias, progreso=tramo(0, 0.25))
         if not pasadas: raise RuntimeError("No hay pasadas de Sentinel-2 en esas fechas para este recuadro")
@@ -834,7 +973,6 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
     usadas = [pasada]
     if mosaico and mosaico > 1 and pasadas:
         usadas = sorted([p for p in pasadas if p["datos"] >= 50], key=lambda p: (p["nubes"], -p["fecha"].toordinal()))[:int(mosaico)]
-    lado_km = max((box[2] - box[0]) * 111.32 * math.cos(math.radians(box[1])), (box[3] - box[1]) * 110.57)
     res_img = 10 if lado_km <= 40 else 20 if lado_km <= 80 else 40               # textura de hasta ~4000 px
     g10 = malla(box, res_img)
     g30 = malla(box, 30 if relieve == "cop30" else 15)
@@ -845,46 +983,14 @@ def generar(box, titulo="", antetitulo="", pasada=None, pasadas=None, mosaico=0,
         relleno = sorted(otras, key=lambda p: (p["nubes"], -p["fecha"].toordinal()))[:4]
     rgb, claro = leer_color(usadas, g10, progreso=tramo(0.25, 0.7), con_mascara=True, relleno=relleno)
     img = color_natural(rgb, gamma=gamma, saturacion=saturacion, claro=claro)
-    pr(0.72, "relieve")
-    dem, info = leer_dem(box, g30, fuente=relieve, ruta_drive=ruta_drive, progreso=tramo(0.72, 0.8))
-    if dem.max() <= 0: _aviso("  aviso: el recuadro no tiene relieve (¿todo mar?)")
-    from scipy.ndimage import gaussian_filter
-    dem_crudo = dem; dem = gaussian_filter(dem, 0.6)                  # la forma va suavizada; las cotas, del DEM tal cual
-    pr(0.8, "nombres (GeoNames y OpenStreetMap)")
-    nombres = reunir_nombres(box, trabajo, capas) if capas else []
-    quince = info["fuente"] in ("gem15", "drive")
-    if quince and info["pct_15m"] >= 99.5:
-        sobre = "el modelo del terreno de 15 m (GEM-15)"
-        elev = "Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0), terreno sin vegetación."
-    elif quince:
-        sobre = "el modelo del terreno de 15 m (GEM-15) y Copernicus (30 m)"
-        elev = (f"Elevación: MDT GEM-15 de 15 m © Google (CC BY 4.0) en el {info['pct_15m']:.0f} % del recuadro; "
-                "el resto, Copernicus DEM GLO-30 (ESA / Airbus).")
-    else:
-        sobre = "el modelo de elevación Copernicus (30 m)"
-        elev = "Elevación: Copernicus DEM GLO-30 (ESA / Airbus), que incluye la vegetación."
     if len(usadas) == 1:
         p = usadas[0]; fecha = f"{fecha_txt(p['fecha']).upper()}  ·  {SAT.get(p['sat'], p['sat']).upper()}"
-        sub = f"Color natural de Sentinel-2 sobre {sobre}"
+        sub = lambda sobre: f"Color natural de Sentinel-2 sobre {sobre}"
     else:
         fs = sorted(p["fecha"] for p in usadas)
         fecha = f"MOSAICO DE {len(usadas)} PASADAS  ·  {fecha_txt(fs[0]).upper()} A {fecha_txt(fs[-1]).upper()}"
-        sub = f"Mosaico sin nubes de Sentinel-2 sobre {sobre}"
-    lista_rutas = []
-    for r in rutas or ():
-        lista_rutas += leer_rutas(r) if isinstance(r, str) else [r]
-    perfiles = []
-    if lista_rutas:
-        pr(0.86, "perfiles de las rutas (alturas del modelo de elevación)")
-        try: perfiles = perfiles_rutas(lista_rutas, box, g30, dem_crudo, relieve=relieve, ruta_drive=ruta_drive)
-        except Exception as e: _aviso(f"  aviso: no pude calcular los perfiles de las rutas: {e}")
-    pr(0.9, "armando el visor 3D")
-    esc = armar_escena(dem, img, g30, box, nombres, titulo=titulo, antetitulo=antetitulo, subtitulo=sub, fecha=fecha,
-                       exageracion=exageracion, dem_cotas=dem_crudo, paso_max=int(detalle), elevacion=elev,
-                       fecha_iso=min(p["fecha"] for p in usadas).isoformat(), rutas=lista_rutas, perfiles=perfiles,
-                       **({"max_nombres": max_nombres} if max_nombres else {}))
-    slug = re.sub(r"[^a-z0-9]+", "_", _norm(titulo or "zona")).strip("_") or "zona"
-    f = os.path.join(carpeta, f"{slug}_3d.html")
-    open(f, "w", encoding="utf-8").write(visor_html(esc))
-    pr(1, "listo")
+        sub = lambda sobre: f"Mosaico sin nubes de Sentinel-2 sobre {sobre}"
+    f, esc, info = _completar(box, img, g30, titulo, antetitulo, exageracion, relieve, ruta_drive, detalle, capas, max_nombres,
+                              carpeta, trabajo, pr, tramo, rutas, sub, fecha, min(p["fecha"] for p in usadas).isoformat(),
+                              "Imagen: Copernicus Sentinel-2 nivel 2A (ESA).")
     return dict(html=f, pasadas_usadas=usadas, escena=esc, relieve=info)
